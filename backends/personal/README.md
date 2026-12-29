@@ -56,6 +56,10 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 环境变量 `WORKER`、`MODEL`、`GPU` 分别指定已编译的程序、模型首个分片和 GPU UUID。
 在测试前先对未修改的组合目录执行严格复查。
 
+两个 GPU 验证脚本都显式设置 `STRATA_POLY_MIRROR=0`，与日常启动配置一致。
+直接运行后端会绕过 `server.py` 的默认值，手工验证时也要导出该变量。
+这样可降低加载时专家锁页镜像与模型文件缓存同时占用内存引发系统 OOM 的风险。
+
 ```bash
 uv run --no-project python backends/personal/verify_shapes.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_attention_rows.py --source build/daily/polystrata
@@ -139,3 +143,7 @@ git -C ../kvmem-query apply ../kvmem/build/query.diff
 `--only` 可接多个空格分隔的 ID。导出只包含所选层及其依赖的官方格式补丁和
 `backends/versions.json`，按实际组合重算 `sha256`、`after_tree` 和 `patched_tree`。
 导出前会重放生成的补丁及外层 diff。工具不会创建分支、暂存、提交或发起 PR。
+
+## 待办
+
+详见 [个人分支待办清单](TODO.md)。

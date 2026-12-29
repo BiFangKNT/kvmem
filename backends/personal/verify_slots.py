@@ -65,7 +65,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     log = args.out / (args.case + ".log")
     direct = args.case == "direct"
-    os.environ.update(STRATA_KVMEM_ELASTIC_SLOTS="1", KVMEM_POLY_DIRECT_SLOTS=str(int(direct)),
+    os.environ.update(STRATA_POLY_MIRROR="0", STRATA_KVMEM_ELASTIC_SLOTS="1",
+                      KVMEM_POLY_DIRECT_SLOTS=str(int(direct)),
                       KVMEM_ASYNC_CAPTURE="1", KVMEM_POLY_RETAIN_VIEW="1")
     faults = {"direct": "prefill_kv_full", "admission": "slot_admission"}
     config = argparse.Namespace(

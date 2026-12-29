@@ -48,7 +48,7 @@ def check_elastic_plan(args):
         code, text = run(args.binary, args.model,
                          ["--batch", str(slots), "--kvmem-history-reuse", "--kvmem-sessions", str(slots + 1),
                           "--kvmem-budget", str(budget), "--kvmem-gen-reserve", "1024", "--kvmem-plan-budget"],
-                         env={"STRATA_KVMEM_ELASTIC_SLOTS": "1"}, prompt=False)
+                         env={"STRATA_KVMEM_ELASTIC_SLOTS": "1", "STRATA_POLY_MIRROR": "0"}, prompt=False)
         plan = re.search(r"^KVMEM_BUDGET_PLAN (\{.*\})$", text, re.M)
         return code, text, json.loads(plan.group(1)) if plan else {}
 
