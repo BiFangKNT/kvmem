@@ -15,7 +15,20 @@
 uv run --no-project python scripts/personal-stack.py check
 uv run --no-project python scripts/personal-stack.py prepare --out build/daily
 uv run --no-project python scripts/personal-stack.py prepare --official --out build/control
+uv run --no-project python scripts/personal-stack.py check --prepared build/daily
+uv run --no-project python scripts/personal-stack.py check --prepared build/daily --strict
 ```
+
+`prepare` 在发布目录前默认执行严格校验。工具用临时索引从磁盘重新计算源码树，
+与 `patched_tree` 比较，并逐字节核对 `polystrata.json` 和生成的个人补丁。
+源码按 Git 的换行及文件模式规则比较。文件缺失、内容不符或源码目录中有额外文件时，
+工具会列出路径，以退出码 1 结束，不发布目标目录。
+
+校验只反映检查时的状态。单独运行 `check` 只验证补丁链。检查现有目录时按用途选择以下命令。
+
+- 编辑期间用 `check --prepared DIR` 排查缺失文件，允许本地修改和新增文件。
+- 编译或部署未修改的源码前用 `check --prepared DIR --strict` 重做严格校验。
+  编译产物和 Python 缓存也会被视为额外文件。工具不会删除或改写本地文件。
 
 `build/daily/polystrata/` 是可编辑的完整源码，`polystrata.json` 记录实际组合及各步的树哈希。
 本次生成的个人补丁保存在输出目录下的 `backends/patches/`，官方补丁仍取自仓库。
@@ -28,6 +41,7 @@ uv run --no-project python scripts/personal-stack.py prepare --official --out bu
 
 例如在 `build/daily/polystrata` 修改了 `engine/src/poly/main.cpp`。
 只列出本次修复涉及的文件，路径相对于这份后端源码。新增和删除的文件也要列出。
+`capture` 遇到缺失的源码会向标准错误输出警告。只有列在 `--files` 中的缺失文件才会写成删除补丁。
 
 ```powershell
 uv run --no-project python scripts/personal-stack.py capture --from build/daily --files engine/src/poly/main.cpp --out backends/personal/query-fix.patch

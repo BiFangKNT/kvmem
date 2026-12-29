@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 def script(name):
@@ -160,6 +161,78 @@ class PersonalStackTest(unittest.TestCase):
         self.layers.append(dict(id="extra", source="already upstream"))
         self.save()
         self.invoke("refresh", error="reverse applies")
+
+    def test_prepare_reports_deletions_before_publishing(self):
+        out = self.root / "prepared"
+        git = stack.git
+
+        def remove_after_checkout(repo, *args, **kwargs):
+            result = git(repo, *args, **kwargs)
+            if args[0] == "checkout-index":
+                source = Path(args[-1].removeprefix("--prefix="))
+                (source / "a").unlink()
+                (source / "b").unlink()
+            return result
+
+        with patch.object(stack, "git", remove_after_checkout):
+            self.invoke("prepare", "--out", out, error="polystrata/a\npolystrata/b")
+        self.assertFalse(out.exists())
+
+    def test_prepare_rejects_same_size_edit_before_publishing(self):
+        out = self.root / "prepared"
+        git = stack.git
+
+        def alter_after_checkout(repo, *args, **kwargs):
+            result = git(repo, *args, **kwargs)
+            if args[0] == "checkout-index":
+                source = Path(args[-1].removeprefix("--prefix="))
+                (source / "a").write_bytes(b"OFFICIAL\n")
+            return result
+
+        with patch.object(stack, "git", alter_after_checkout):
+            self.invoke("prepare", "--official", "--out", out, error="polystrata/a")
+        self.assertFalse(out.exists())
+
+    def test_strict_recheck_compares_sources_and_generated_files(self):
+        out = self.root / "prepared"
+        self.invoke("prepare", "--only", "first", "--out", out)
+        strict = ("check", "--prepared", out, "--strict")
+        self.invoke(*strict)
+        (out / "polystrata/a").write_bytes(b"FIRST\n")
+        (out / "polystrata/extra").write_bytes(b"new\n")
+        self.invoke("check", "--prepared", out)
+        self.invoke(*strict, error="polystrata/a\npolystrata/extra")
+        self.assertEqual((out / "polystrata/a").read_bytes(), b"FIRST\n")
+        (out / "polystrata/a").write_bytes(b"first\n")
+        (out / "polystrata/extra").unlink()
+        (out / "backends/patches/test-first.patch").write_bytes(b"changed")
+        with (out / "polystrata.json").open("ab") as stream:
+            stream.write(b" ")
+        self.invoke(*strict, error="polystrata.json\nbackends/patches/test-first.patch")
+
+    def test_recheck_prepared_subset_detects_late_deletions(self):
+        out = self.root / "prepared"
+        self.invoke("prepare", "--only", "first", "--out", out)
+        (out / "polystrata/a").write_bytes(b"local edit\n")
+        self.invoke("check", "--prepared", out)
+        (out / "polystrata/b").unlink()
+        (out / "backends/patches/test-first.patch").unlink()
+        self.invoke("check", "--prepared", out,
+                    error="polystrata/b\nbackends/patches/test-first.patch")
+        self.assertEqual((out / "polystrata/a").read_bytes(), b"local edit\n")
+
+    def test_capture_reports_missing_files_and_only_records_named_deletions(self):
+        out = self.root / "prepared"
+        self.invoke("prepare", "--official", "--out", out)
+        (out / "polystrata/a").unlink()
+        (out / "polystrata/b").unlink()
+        target = self.root / "delete.patch"
+        stderr = StringIO()
+        with redirect_stderr(stderr), redirect_stdout(StringIO()):
+            stack.main(["capture", "--from", str(out), "--files", "b", "--out", str(target)], self.root)
+        self.assertIn("polystrata/a\npolystrata/b", stderr.getvalue())
+        self.assertIn(b"diff --git a/b b/b", target.read_bytes())
+        self.assertNotIn(b"diff --git a/a b/a", target.read_bytes())
 
     def test_capture_rejects_stale_output_and_paths_outside_source(self):
         out = self.root / "prepared"

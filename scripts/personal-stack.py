@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -240,10 +241,20 @@ def export(root, ref, files, out):
     print(f"PR patch for {ref}: {out}")
 
 
+def deleted_sources(run, source):
+    # Read names from the scratch index without hashing or rejecting normal edits.
+    deleted = run(f"--work-tree={source}", "ls-files", "--deleted", "-z")
+    return ["polystrata/" + os.fsdecode(name) for name in deleted.split(b"\0") if name]
+
+
 def capture(run, source, paths, base, out):
     """Diff only named files in a prepared source tree, using the scratch index."""
     if not source.is_dir():
         raise ValueError(f"missing prepared source: {source}")
+    missing = deleted_sources(run, source)
+    if missing:
+        print("warning: missing sources (selected paths will be captured as deletions):\n"
+              + "\n".join(missing), file=sys.stderr)
     files = []
     for name in paths:
         path = Path(name)
@@ -269,6 +280,35 @@ def capture(run, source, paths, base, out):
     print(f"personal patch: {out}")
 
 
+def check_files(run, directory, entry, files, *, strict):
+    source = directory / "polystrata"
+    generated = {"polystrata.json": encode(entry), **files}
+    missing = deleted_sources(run, source)
+    missing.extend(name for name in generated if not (directory / name).is_file())
+    if missing:
+        raise ValueError("missing prepared files:\n" + "\n".join(missing))
+    if not strict:
+        return
+
+    # The freshly composed scratch index has no checkout stat cache. Read the
+    # tracked files through Git's checkout rules, preserving modes on Windows.
+    # Report extras separately so local build products aren't copied into Git.
+    work = f"--work-tree={source}"
+    expected = entry["patched_tree"]
+    tracked = run("ls-files", "--cached", "-z")
+    run(work, "update-index", "--remove", "-z", "--stdin", data=tracked)
+    actual = run("write-tree").decode().strip()
+    paths = run(work, "ls-files", "--others", "-z")
+    if actual != expected:
+        paths += run("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z",
+                     expected, actual, "--")
+    changed = sorted("polystrata/" + os.fsdecode(p) for p in paths.split(b"\0") if p)
+    changed.extend(name for name, data in generated.items() if (directory / name).read_bytes() != data)
+    if changed or actual != expected:
+        raise ValueError("prepared files differ from the generated stack:\n" + "\n".join(changed))
+    print(f"verified checkout: {actual}")
+
+
 def prepare(run, out, entry, files):
     # Publish only complete builds. Never reset or clean a user's prepared sources.
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -282,6 +322,7 @@ def prepare(run, out, entry, files):
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        check_files(run, stage, entry, files, strict=True)
         stage.rename(out)
     print(f"source: {out / 'polystrata'}")
 
@@ -315,11 +356,11 @@ def execute(args, root):
         manifest = json.loads(manifest_path.read_bytes())
         layers = layers_by_id(manifest)
         names = args.only or list(layers)
-        if not args.only and not capturing:
+        if not args.only and args.directory is None:
             unused = {p.stem for p in folder.glob("*.patch")} - layers.keys()
             if unused:
                 issues.append(f"unlisted personal patches: {sorted(unused)}")
-        if capturing:
+        if args.directory is not None:
             prepared = json.loads((args.directory / "polystrata.json").read_bytes())
             names = [p["id"] for p in prepared["patches"][len(entry["patches"]):]]
         selected = select(layers, names)
@@ -366,10 +407,16 @@ def execute(args, root):
         print("selected:", ", ".join(item["id"] for item in selected) or "(official only)")
         final = trees[-1] if trees else base
         print("tree:", final)
-        if capturing:
+        if args.directory is not None:
             if prepared["patched_tree"] != final:
                 raise ValueError("prepared tree differs from current stack, prepare a fresh copy")
-            capture(run, args.directory.resolve() / "polystrata", args.files, final, out)
+            directory = args.directory.resolve()
+            if capturing:
+                capture(run, directory / "polystrata", args.files, final, out)
+            else:
+                files = generate(run, versions, selected, trees)
+                check_files(run, directory, entry, files, strict=args.strict)
+                print(f"all expected files present: {directory}")
         elif refresh:
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 path = Path(tmp) / "manifest.json"
@@ -393,12 +440,17 @@ def main(argv=None, root=ROOT):
     commands = cli.add_subparsers(dest="command", required=True)
     for name in ("check", "prepare", "export", "refresh"):
         cmd = commands.add_parser(name)
-        cmd.set_defaults(out=None, only=None, official=False, upstream=None)
+        cmd.set_defaults(out=None, only=None, official=False, upstream=None, directory=None)
         if name != "refresh":
             group = cmd.add_mutually_exclusive_group(required=name == "export")
             group.add_argument("--only", nargs="+", metavar="ID")
             if name != "export":
                 group.add_argument("--official", action="store_true")
+            if name == "check":
+                group.add_argument("--prepared", dest="directory", type=Path, metavar="DIR",
+                                   help="check for missing files in a previous prepare output")
+                cmd.add_argument("--strict", action="store_true",
+                                 help="also verify contents and reject extra source files with --prepared")
         if name != "prepare":
             cmd.add_argument("--upstream", metavar="REF", default="master" if name == "export" else None)
         if name in ("prepare", "export"):
@@ -409,6 +461,8 @@ def main(argv=None, root=ROOT):
     cmd.add_argument("--files", nargs="+", required=True)
     cmd.add_argument("--out", type=Path, required=True)
     args = cli.parse_args(argv)
+    if args.command == "check" and args.strict and args.directory is None:
+        cli.error("--strict requires --prepared DIR")
     try:
         execute(args, root)
     except (OSError, KeyError, TypeError, ValueError) as exc:
