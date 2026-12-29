@@ -1,0 +1,91 @@
+# 在 personal 上维护 PolyStrata 补丁
+
+日常在 `personal/polystrata` 开发，`master` 只同步上游。官方构建仍使用
+`backends/versions.json` 和 `backends/patches/`。个人工具只读取这两处，
+用临时 Git 索引和对象库重放补丁，不会切换分支或改写子模块。
+当前清单从 poly.16 开始，尚未移植 poly.13 的个人补丁。
+
+## 准备源码
+
+在 KVMem 根目录执行。需要 Git、Python 3.10+ 和已初始化的
+`backends/polystrata`，本地须有对应的后端基线对象和清单所指的 KVMem 提交。
+工具不联网。每次准备都用新目录，避免覆盖手工修改。
+
+```powershell
+uv run --no-project python scripts/personal-stack.py check
+uv run --no-project python scripts/personal-stack.py prepare --out build/daily
+uv run --no-project python scripts/personal-stack.py prepare --official --out build/control
+```
+
+`build/daily/polystrata/` 是可编辑的完整源码，`polystrata.json` 记录实际组合及各步的树哈希。
+本次生成的个人补丁保存在输出目录下的 `backends/patches/`，官方补丁仍取自仓库。
+构建时将 CMake 源码目录指向 `build/daily/polystrata/engine`，
+`STRATA_KVMEM_SOURCE_DIR` 指向主仓库的 `kvmem` 绝对路径。沿用已有的模型、架构和 CUDA 参数，
+使用独立构建目录。启动时让 `tools/polystrata/server.py` 的 `--source` 指向
+`build/daily/polystrata`，`--worker` 指向该次构建的程序。准备源码不会替换已部署的服务。
+
+## 把日常修复抽成一层
+
+例如在 `build/daily/polystrata` 修改了 `engine/src/poly/main.cpp`。
+只列出本次修复涉及的文件，路径相对于这份后端源码。新增和删除的文件也要列出。
+
+```powershell
+uv run --no-project python scripts/personal-stack.py capture --from build/daily --files engine/src/poly/main.cpp --out backends/personal/query-fix.patch
+```
+
+在 `manifest.json` 的 `patches` 数组中追加一项。以下名称仅作示例。
+
+```json
+{
+  "id": "query-fix",
+  "source": "Preserve the query checkpoint when resuming a session.",
+  "requires": [],
+  "upstream_requires": [],
+  "overlaps": []
+}
+```
+
+- `id` 对应同目录的 `<id>.patch`，使用小写字母、数字、连字符和下划线。
+- `source` 会写入导出的官方清单。准备贡献的补丁建议用英文描述。
+- `requires` 只写必需的个人层。工具递归带上依赖，独立层按清单顺序重放。
+- `upstream_requires` 写必须存在的官方补丁 ID。官方链始终完整重放。
+- `overlaps` 写功能可能重复的官方补丁 ID。命中其中任意一个或上游出现同名层时，工具要求先审查。
+
+```powershell
+uv run --no-project python scripts/personal-stack.py refresh
+uv run --no-project python scripts/personal-stack.py prepare --only query-fix --out build/query
+```
+
+完整的 `check`、`prepare` 和 `refresh` 都会拒绝未登记的个人补丁，避免漏掉刚提取的改动。
+`refresh` 在每层单独带依赖重放、全部组合重放都通过后才写入个人清单的 SHA-256。
+如果一层只在完整组合下能应用，请检查补丁上下文，区分真正的依赖和邻近代码的改动。
+更新已有层时，先准备不含该层、仅含所需依赖的源码，在其上应用旧补丁并修改，
+再用 `capture` 输出到新文件，检查后替换原补丁并重新 `refresh`。从已含旧层的目录
+直接提取只会得到增量。涉及 KVMem 主仓库的启动参数或适配代码需单独管理。
+
+## 同步上游与导出 PR
+
+```powershell
+uv run --no-project python scripts/personal-stack.py check --upstream master
+uv run --no-project python scripts/personal-stack.py check --upstream master --only query-fix
+```
+
+`upstream` 固定的是审查过的 **KVMem 提交**，后端基线由该提交的官方清单指定。
+检查会报告官方 PolyStrata 清单变化、准备脚本、服务入口、UI 启动器和 `kvmem/` 的变更，
+并尝试在目标版本重放。反向可应用提示上游可能已经包含该改动。
+这些检查无法判断所有语义冲突。同步到 personal 后，审查重叠、移除已吸收的层或调整补丁，
+确认后运行 `refresh --upstream master` 接纳新基线。此时本地的官方 PolyStrata 清单及上述
+受监测的集成文件须与目标版本一致。再对照官方、单功能与日常组合做运行验证。
+
+```powershell
+uv run --no-project python scripts/personal-stack.py refresh --upstream master
+uv run --no-project python scripts/personal-stack.py export --only query-fix --out build/query.diff
+git worktree add -b fix/query ../kvmem-query master
+git -C ../kvmem-query apply --check ../kvmem/build/query.diff
+git -C ../kvmem-query apply ../kvmem/build/query.diff
+```
+
+示例假定主仓库目录名为 `kvmem`。`export` 默认针对本地 `master`，也可指定 `--upstream REF`。
+`--only` 可接多个空格分隔的 ID。导出只包含所选层及其依赖的官方格式补丁和
+`backends/versions.json`，按实际组合重算 `sha256`、`after_tree` 和 `patched_tree`。
+导出前会重放生成的补丁及外层 diff。工具不会创建分支、暂存、提交或发起 PR。
