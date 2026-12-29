@@ -9,12 +9,14 @@
 | 个人补丁 | 上游已有行为 | 本地增加的行为 |
 |---|---|---|
 | `elastic-slot-release` | `lazy-batch-slots` 让空闲副槽在启动时不映射 KV | 移交前先检查容量。请求完成后等待捕获结束、保留历史，再释放副槽 KV 页。移回主序列时也释放已腾空的副槽。 |
+| `batch-budget-planning` | `--kvmem-plan-budget` 报告预算上限 | 计入主序列及每个副槽的独立页对齐、随窗口变化的采样与统计缓冲区，并在专家缓存让出空间后重新计算安全余量。 |
 
-poly.13 的 decode 和 prefill 恢复已由上游
+这两层可以分别用 `--only` 选择。poly.13 的 decode 和 prefill 恢复已由上游
 `kv-full-recovery` 提供。保留上游对 Qwen4 状态格式、主序列归属及非 Layerwise 模式的限制。
 
 副槽释放沿用 `STRATA_KVMEM_ELASTIC_SLOTS=1`。它需要单卡 CUDA Qwen4、可增长 KV、
 历史复用和正数 `--batch`。让出执行权但仍持有前缀的槽不会被当作空闲槽释放。
+预算规划按全部槽同时映射计算，服务时按需映射，两个场景的可用窗口可能不同。
 
 ## 准备源码
 
@@ -55,17 +57,21 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 在测试前先对未修改的组合目录执行严格复查。
 
 ```bash
+uv run --no-project python backends/personal/verify_shapes.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_attention_rows.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_sequence_buffers.py --source build/daily/polystrata
 for mode in sessions admission direct; do
   uv run --no-project python backends/personal/verify_slots.py --case "$mode" \
     --worker "$WORKER" --model "$MODEL" --gpu "$GPU" --out build/slot-tests || exit 1
 done
+CUDA_VISIBLE_DEVICES="$GPU" uv run --no-project python backends/personal/verify_budget.py \
+  --worker "$WORKER" --model "$MODEL" --slots 3
 ```
 
 `sessions` 在 53,760 预算下重叠运行三路请求并逐一回访，检查复用前缀和副槽映射归零。
 `admission` 与 `direct` 分别注入移交失败和直接预填失败，检查另一路继续生成及失败槽的复用。
-这两项不制造真实显存耗尽。
+这两项不制造真实显存耗尽。`verify_budget.py` 用小窗口探测上限，重新加载该值和再加一个块的值，
+对照第一次报价的可用字节数检查边界。
 
 ## 把日常修复抽成一层
 
