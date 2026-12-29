@@ -1,0 +1,327 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 9dc1a96673a4561e8bfa5a61767240630d517a46..5763c45f3dd08aece1b03165385f80b7854a7a86 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -3962,6 +3962,59 @@ void Engine::move_memory_seq(int from,int to) {
+     on_copy_seq(from, to);
+     hold(home);
+ }
++
++// Only a move back to the primary retires a source slot. Keep the generic
++// transfer (including its failure rollback) unchanged for all other callers.
++void Engine::restore_batch_slot(int from) {
++    move_memory_seq(from, 0);
++    if (!elastic_slots_ || from == 0) return;
++    const int home = bound_;
++    hold(from);
++    release_kv();
++    hold(home);
++}
++
++// Reserve destination pages before DONE or YIELDED, while a failed request
++// can still return ERR. Neither sequence has changed ownership at this point.
++void Engine::prepare_batch_slot(int to, bool transfer) {
++    if (!transfer) {
++        if (std::getenv("KVMEM_POLY_SESSION_METRICS"))
++            std::fprintf(stderr, "KVMEM_ELASTIC_SLOTS slot=%d skipped=1 mapped_bytes=%zu\n",
++                         to, batch_kv_mapped_bytes());
++        return;
++    }
++    const int home = bound_;
++    const int64_t rows = memory_->visible_tokens();
++    hold(to);
++    try {
++        const char* fault = std::getenv("KVMEM_POLY_TEST_FAULT");
++        if (to == 2 && !admission_fault_used_ && fault && std::strcmp(fault, "slot_admission") == 0) {
++            admission_fault_used_ = true;
++            throw KvFull("injected KVMem slot admission failure");
++        }
++        cover(rows);
++    } catch (...) {
++        hold(home);
++        throw;
++    }
++    hold(home);
++}
++
++void Engine::release_finished_slot() {
++    if (!elastic_slots_ || bound_ == 0) return;
++    reset();
++    const size_t freed = release_kv();
++    if (std::getenv("KVMEM_POLY_SESSION_METRICS"))
++        std::fprintf(stderr, "KVMEM_ELASTIC_SLOTS slot=%d released_bytes=%zu mapped_bytes=%zu\n",
++                     bound_, freed, batch_kv_mapped_bytes());
++}
++
++size_t Engine::batch_kv_mapped_bytes() const {
++    size_t bytes = total_kv_mapped_bytes();
++    const auto& primary = bound_ == 0 ? kv_ : seqs_[0].kv;
++    for (const Kv& k : primary) bytes -= k.mapped;
++    return bytes;
++}
+ #endif
+ 
+ // The attention caches' VRAM for the rows below `end`: rows kv_grow() at a time, kv_ahead() more for the answer to go
+@@ -10913,6 +10966,11 @@ void Engine::load(const Options& o) {
+             }
+         }
+     }
++#ifdef STRATA_KVMEM
++    if (elastic_slots_ && std::getenv("KVMEM_POLY_SESSION_METRICS"))
++        std::fprintf(stderr, "KVMEM_ELASTIC_SLOTS ready all_cached=%d mapped_bytes=%zu\n",
++                     int(all_cached()), batch_kv_mapped_bytes());
++#endif
+     const int threads = opt_.threads > 0 ? opt_.threads : default_threads(opt_.stay_near);
+     mind_memory();
+     // the routed experts the CPU reads through the mapping: those the card does not have, as many as
+@@ -11540,12 +11598,11 @@ void Engine::alloc() {
+     alloc_caches();
+     cover(1);   // a short conversation's rows, before the expert cache is sized
+ 
+-    // #480: defer only the initial mapping. Existing transfers and direct
+-    // prefill cover the destination before writing it. Retained views stay warm.
+-    bool lazy_batch_slots = false;
++    // Use the same eligibility for initial mapping and retirement after retention.
++    elastic_slots_ = false;
+ #if defined(STRATA_KVMEM) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const char* lazy_slots = std::getenv("STRATA_KVMEM_ELASTIC_SLOTS");
+-    lazy_batch_slots = lazy_slots && std::strcmp(lazy_slots, "1") == 0 && opt_.memory.budget &&
++    elastic_slots_ = lazy_slots && std::strcmp(lazy_slots, "1") == 0 && opt_.memory.budget &&
+                        opt_.batch > 0 && opt_.kv_grow && opt_.memory.history_reuse &&
+                        gg_->get("general.architecture")->s == "qwen4exp";
+ #endif
+@@ -11560,13 +11617,13 @@ void Engine::alloc() {
+         ck(cudaMemset(state_, 0, state_n_ * sizeof(float)), "the recurrent state");
+         if (draft_) hn_ = state_ + rec_n_;
+         alloc_caches();
+-        if (!lazy_batch_slots) cover(1);
++        if (!elastic_slots_) cover(1);
+     }
+     if (bound_ != 0) {
+         park_bound();
+         take_bound(0);
+     }
+-    if (lazy_batch_slots && std::getenv("KVMEM_POLY_SESSION_METRICS")) {
++    if (elastic_slots_ && std::getenv("KVMEM_POLY_SESSION_METRICS")) {
+         size_t mapped = 0;
+         for (size_t s = 1; s < seqs_.size(); ++s)
+             for (const Kv& k : seqs_[s].kv) mapped += k.mapped;
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 83ca72781d5463e52ab829c620f16f05cf6a4057..95199b744b16b99ffe89da9010bb86ed67094ec3 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -1074,6 +1074,11 @@ public:
+ #ifdef STRATA_KVMEM
+     // Transfer an inactive managed owner; native copy_seq keeps its copy semantics.
+     void move_memory_seq(int from, int to);
++    bool elastic_slots() const { return elastic_slots_; }
++    void prepare_batch_slot(int to, bool transfer);
++    void restore_batch_slot(int from);
++    size_t batch_kv_mapped_bytes() const;
++    void release_finished_slot();
+     KvmemMemory* sequence_memory(int s) const { return s==bound_?memory_.get():seqs_.at(size_t(s)).memory.get(); }
+ #endif
+ 
+@@ -2511,6 +2516,8 @@ protected:
+     float* memory_batch_outputs_ = nullptr;
+ #endif
+     int bound_ = 0;
++    bool admission_fault_used_ = false;
++    bool elastic_slots_ = false;  // Retire VMM pages when managed batch slots become idle.
+     std::vector<Buf> bufs_;      ///< the bound sequence's: what kv_alloc() and seq_alloc() gave it, in that order
+     size_t again_ = SIZE_MAX;    ///< while alloc_caches() points at the bound sequence's buffers again: the next one
+     // The bound sequence's fp16 twin of its int8 caches (Gemma 4's --kv int8): the addresses for the whole and
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index a02fbf95782873162b194d4e3b15a1612cf629e2..dfb750a5e8f827624ca134a6184f08ee7f7d0a7f 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -4904,21 +4904,9 @@ int serve(Session& ss) {
+     std::vector<Proposal> proposals;
+ #endif
+     // Only committed inputs are in held and in the retained checkpoint. The last emitted token is still pending.
+-    const auto finish_slot = [&](size_t b, const char* finish) {
+-        Slot& sl = slots[b];
+-#ifdef STRATA_KVMEM
+-        if (engine.kvmem_enabled()) engine.drain_sequence_capture(int(b) + 1);
+-#endif
+-        std::printf("BDONE %zu %lld %s %.1f", b, sl.produced, finish, ms_since(sl.t0));
+-#ifdef STRATA_KVMEM
+-        if (dspark_slots) std::printf(" drafts=%lld:%lld", sl.drafts_offered, sl.drafts_accepted);
+-        else
+-#endif
+-        std::printf("%s", strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+-        std::printf("\n");
+-        sl.active = false;
+-        sl.grammar.reset();
+ #ifdef STRATA_KVMEM
++    const auto retain_slot = [&](size_t b) {
++        Slot& sl = slots[b];
+         if (engine.kvmem_enabled() && engine.memory_options().history_reuse) {
+             engine.bind(int(b) + 1);
+             try {
+@@ -4954,7 +4942,26 @@ int serve(Session& ss) {
+                 std::fprintf(stderr, "KVMEM_BATCH retain failed slot=%zu: %s\n", b, e.what());
+             }
+             sl.held.clear();
++            engine.release_finished_slot();
+         }
++    };
++#endif
++    const auto finish_slot = [&](size_t b, const char* finish) {
++        Slot& sl = slots[b];
++#ifdef STRATA_KVMEM
++        if (engine.kvmem_enabled()) engine.drain_sequence_capture(int(b) + 1);
++#endif
++        std::printf("BDONE %zu %lld %s %.1f", b, sl.produced, finish, ms_since(sl.t0));
++#ifdef STRATA_KVMEM
++        if (dspark_slots) std::printf(" drafts=%lld:%lld", sl.drafts_offered, sl.drafts_accepted);
++        else
++#endif
++        std::printf("%s", strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
++        std::printf("\n");
++        sl.active = false;
++        sl.grammar.reset();
++#ifdef STRATA_KVMEM
++        retain_slot(b);
+ #endif
+     };
+     const auto finish_reason = [&](const Slot& sl, int32_t token, long long produced,
+@@ -5041,7 +5048,11 @@ int serve(Session& ss) {
+                         std::fprintf(stderr,"KVMEM_BATCH slot=%zu failed: %s\n",b,e.what());
+                         std::printf("BDONE %zu %lld error %.1f\n",b,slots[b].produced,ms_since(slots[b].t0));
+                         slots[b].active=false;slots[b].held.clear();slots[b].managed_history.clear();
+-                        engine.memory().invalidate();
++                        slots[b].grammar.reset();
++                        if (engine.bound() == int(b) + 1) {
++                            engine.memory().invalidate();
++                            engine.release_finished_slot();
++                        }
+                         continue;
+                     }
+                 }
+@@ -5783,11 +5794,20 @@ int serve(Session& ss) {
+                     flush_batch_decode_window(true);
+                     for (size_t b : which) {
+                         Slot& sl = slots[b];
++                        sl.df2_draft_n = 0;
++#ifdef STRATA_KVMEM
++                        if (engine.elastic_slots()) {
++                            finish_slot(b, "length");
++                            continue;
++                        }
++#endif
+                         emit_bdone(b, sl, "length");
+                         sl.active = false;
+-                        sl.df2_draft_n = 0;
+                         sl.grammar.reset();
+                     }
++#ifdef STRATA_KVMEM
++                    if (engine.elastic_slots()) engine.bind(0);
++#endif
+                     if (engine.basinkv_paged()) bind0();
+                     std::fflush(stdout);
+                     maybe_emit_cache();
+@@ -6189,10 +6209,19 @@ int serve(Session& ss) {
+             flush_batch_decode_window(true);
+             for (size_t b : which) {
+                 Slot& sl = slots[b];
++#ifdef STRATA_KVMEM
++                if (engine.elastic_slots()) {
++                    finish_slot(b, "length");
++                    continue;
++                }
++#endif
+                 emit_bdone(b, sl, "length");
+                 sl.active = false;
+                 sl.grammar.reset();
+             }
++#ifdef STRATA_KVMEM
++            if (engine.elastic_slots()) engine.bind(0);
++#endif
+             if (engine.basinkv_paged()) bind0();   // (a throw may have left a slot's sequence bound)
+             std::fflush(stdout);
+             maybe_emit_cache();
+@@ -6412,7 +6441,7 @@ int serve(Session& ss) {
+             } catch(const std::exception& e) {
+                 std::fprintf(stderr,"KVMEM_BATCH current prefix retention skipped: %s\n",e.what());
+             }
+-            engine.move_memory_seq(int(best)+1,0);
++            engine.restore_batch_slot(int(best) + 1);
+             ss.managed_history=std::move(slots[best].managed_history);
+             slots[best].held.clear();
+             return;
+@@ -7396,6 +7425,7 @@ int serve(Session& ss) {
+         const strata::poly::Stats before = engine.stats();
+         resume = 0;
+         Session::Result r;
++        bool goes_on = false;
+         int32_t first = -1;   // the token BGEN's read picks
+ #ifdef STRATA_KVMEM
+         bool running_primary = false;
+@@ -7610,6 +7640,15 @@ int serve(Session& ss) {
+                 }
+                 pictures.release_views();
+             }
++            goes_on = admit >= 0 && r.gave_way < 0 && std::strcmp(r.finish, "length") == 0 &&
++                      first >= 0 && admit_max > 1 && n + 2 <= engine.max_context();
++#ifdef STRATA_KVMEM
++            // Direct prefill already owns the destination. Only a handoff needs preflight.
++            if (engine.elastic_slots() && !read_in_slot && (r.gave_way >= 0 || admit >= 0)) {
++                const int target = r.gave_way >= 0 ? gives_to : admit;
++                engine.prepare_batch_slot(target + 1, r.gave_way >= 0 || goes_on);
++            }
++#endif
+             if (r.gave_way >= 0) {
+                 const int64_t orig_unread =
+                     std::max<int64_t>(resumed_yielded_unread, std::max<int64_t>(0, n - r.resume));
+@@ -7692,7 +7731,17 @@ int serve(Session& ss) {
+             try { engine.end_read(); } catch (const std::exception& ce) {
+                 if (is_fatal_gpu_exception(ce)) exit_poly_fatal_gpu(ce.what());
+             }
+-            try { engine.reset(); } catch (const std::exception& ce) {
++            try {
++#ifdef STRATA_KVMEM
++                if (read_in_slot && admit >= 0 && engine.elastic_slots() && engine.bound() == admit + 1) {
++                    // No BADM will follow this failed read. Reset cancels pending
++                    // captures before the idle slot's KV pages are unmapped.
++                    engine.release_finished_slot();
++                    engine.bind(0);
++                } else
++#endif
++                engine.reset();
++            } catch (const std::exception& ce) {
+                 if (is_fatal_gpu_exception(ce)) exit_poly_fatal_gpu(ce.what());
+             }
+             std::printf("ERR %s\n", e.what());
+@@ -7756,7 +7805,10 @@ int serve(Session& ss) {
+ #ifdef STRATA_KVMEM
+         // YIELDED already transferred this exact prefix and its owner. Do
+         // not overwrite the parked slot with an empty admission a second time.
+-        if (engine.kvmem_enabled() && admit >= 0 && r.gave_way >= 0) {
++        // A terminal request read on sequence zero can keep its history there.
++        if (admit >= 0 && ((engine.kvmem_enabled() && r.gave_way >= 0) ||
++                           (engine.elastic_slots() && !read_in_slot && !goes_on))) {
++            if (r.gave_way < 0) emit_single_request_done();
+             std::printf("BADM %d 0\n", admit);
+             std::fflush(stdout);
+             if (read_in_slot) engine.bind(0);
+@@ -7764,8 +7816,6 @@ int serve(Session& ss) {
+ #endif
+         if (admit >= 0) {
+             Slot& sl = slots[(size_t) admit];
+-            bool goes_on = std::strcmp(r.finish, "length") == 0 && first >= 0 && admit_max > 1 &&
+-                                 n + 2 <= engine.max_context();
+             sl = Slot{};
+             try {
+ #ifdef STRATA_KVMEM
+@@ -7781,6 +7831,10 @@ int serve(Session& ss) {
+                     sl.managed_history=std::move(ss.managed_history);
+                     sl.held=engine.memory_options().history_reuse?sl.managed_history.tokens():ids;
+                     ss.managed_history={};
++                    if (engine.elastic_slots() && read_in_slot && !goes_on) {
++                        engine.drain_sequence_capture(admit + 1);
++                        retain_slot(size_t(admit));
++                    }
+                 } else
+ #endif
+                 {

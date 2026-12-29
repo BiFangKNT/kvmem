@@ -3,7 +3,18 @@
 日常在 `personal/polystrata` 开发，`master` 只同步上游。官方构建仍使用
 `backends/versions.json` 和 `backends/patches/`。个人工具只读取这两处，
 用临时 Git 索引和对象库重放补丁，不会切换分支或改写子模块。
-当前清单从 poly.16 开始，尚未移植 poly.13 的个人补丁。
+
+## poly.16 的个人功能
+
+| 个人补丁 | 上游已有行为 | 本地增加的行为 |
+|---|---|---|
+| `elastic-slot-release` | `lazy-batch-slots` 让空闲副槽在启动时不映射 KV | 移交前先检查容量。请求完成后等待捕获结束、保留历史，再释放副槽 KV 页。移回主序列时也释放已腾空的副槽。 |
+
+poly.13 的 decode 和 prefill 恢复已由上游
+`kv-full-recovery` 提供。保留上游对 Qwen4 状态格式、主序列归属及非 Layerwise 模式的限制。
+
+副槽释放沿用 `STRATA_KVMEM_ELASTIC_SLOTS=1`。它需要单卡 CUDA Qwen4、可增长 KV、
+历史复用和正数 `--batch`。让出执行权但仍持有前缀的槽不会被当作空闲槽释放。
 
 ## 准备源码
 
@@ -36,6 +47,25 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 `STRATA_KVMEM_SOURCE_DIR` 指向主仓库的 `kvmem` 绝对路径。沿用已有的模型、架构和 CUDA 参数，
 使用独立构建目录。启动时让 `tools/polystrata/server.py` 的 `--source` 指向
 `build/daily/polystrata`，`--worker` 指向该次构建的程序。准备源码不会替换已部署的服务。
+
+## 验证移植
+
+从仓库根目录运行。下列 GPU 用例使用独占的空闲 GPU 和本地 Qwen4 模型，
+环境变量 `WORKER`、`MODEL`、`GPU` 分别指定已编译的程序、模型首个分片和 GPU UUID。
+在测试前先对未修改的组合目录执行严格复查。
+
+```bash
+uv run --no-project python tools/polystrata/test_attention_rows.py --source build/daily/polystrata
+uv run --no-project python tools/polystrata/test_sequence_buffers.py --source build/daily/polystrata
+for mode in sessions admission direct; do
+  uv run --no-project python backends/personal/verify_slots.py --case "$mode" \
+    --worker "$WORKER" --model "$MODEL" --gpu "$GPU" --out build/slot-tests || exit 1
+done
+```
+
+`sessions` 在 53,760 预算下重叠运行三路请求并逐一回访，检查复用前缀和副槽映射归零。
+`admission` 与 `direct` 分别注入移交失败和直接预填失败，检查另一路继续生成及失败槽的复用。
+这两项不制造真实显存耗尽。
 
 ## 把日常修复抽成一层
 
