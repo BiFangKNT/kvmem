@@ -263,8 +263,8 @@
     "upstream": "v0.2.20-poly.13",
     "base_commit": "7c055a76967ea96006c82a996472f66daf0cad96",
     "license_file": "backends/polystrata/LICENSE",
-    "local_changes": "Rebased onto PolyStrata v0.2.20-poly.13 (7c055a76) with a 23-patch KVMem stack for Qwen4-35B-A3B (qwen4exp, including native KVMem + DMTP cascade drafting up to window 8, QSA indexer pool & PLE state checkpointing), Qwen3.5 MoE, Gemma 4, and Inkling 2 Mini (FP16/FP8/Q8_0 KV, Tier-2 attend_batch, dSpark), unified symmetric auto keep bands, SoloHold/tool-refresh, WDDM headroom policy, --kvmem-plan-budget, explicit --kv nvfp4 refusal under KVMem, and KVMem Terminal frontend.",
-    "patched_tree": "b77fa2b402a39aacd5cf0e69a440bc339b43694c",
+    "local_changes": "Rebased onto PolyStrata v0.2.20-poly.13 (7c055a76) with a 24-patch KVMem stack for Qwen4-35B-A3B (qwen4exp, including native KVMem + DMTP cascade drafting up to window 8, QSA indexer pool & PLE state checkpointing), Qwen3.5 MoE, Gemma 4, and Inkling 2 Mini (FP16/FP8/Q8_0 KV, Tier-2 attend_batch, dSpark), unified symmetric auto keep bands, SoloHold/tool-refresh, WDDM headroom policy, --kvmem-plan-budget, explicit --kv nvfp4 refusal under KVMem, and KVMem Terminal frontend.",
+    "patched_tree": "53b924c174bf796883bc15f6dec3d0a116652821",
     "patches": [
       {
         "id": "kvmem-core",
@@ -467,32 +467,42 @@
       {
         "id": "elastic-kv-slots",
         "path": "backends/patches/polystrata-poly13-elastic-kv-slots.patch",
-        "sha256": "9c0917440c16078baddfb7ef1f806e18549bed678935d970718e7064736f1656",
+        "sha256": "fe63b13621114f8bae254bb2bde706799fdd47e208b2eafec7f8349ec4ab4920",
         "requires": [
           "resident-query-checkpoint"
         ],
-        "after_tree": "b92f96bb24b0d6cffbff71362fcffb5be90cf0d4",
+        "after_tree": "e8c2c9dc29c7f5c08ac55e4e36c0ab4ce6509649",
         "source": "Keep idle managed Qwen4 CUDA batch slots unmapped, preflight handoffs and release KV pages after capture and retention."
       },
       {
         "id": "decode-kv-recovery",
         "path": "backends/patches/polystrata-poly13-decode-kv-recovery.patch",
-        "sha256": "16adb08f80267125f812bfb259e64270ccefc72a28b847536b4a733f2be7ead0",
+        "sha256": "c440512fc04d75e3154a3035af428f4afd39f806c4efa732b16d8ab9af6abee6",
         "requires": [
-          "elastic-kv-slots"
+          "resident-query-checkpoint"
         ],
-        "after_tree": "e23b5292a97f06782c70eda89cced8ca46092702",
+        "after_tree": "59832c0aad3715f2775ad77db7e79b12b63dcd0e",
         "source": "Recover the latest sealed history checkpoint after solo decode KV exhaustion, including speculative acceptance."
       },
       {
         "id": "prefill-kv-recovery",
         "path": "backends/patches/polystrata-poly13-prefill-kv-recovery.patch",
-        "sha256": "8f699ff53b4b11470f66ef05ac446499748e8ab05ee4424e3c9d5cc5fe19bbcf",
+        "sha256": "9d9d6dd880cf531d5ca557a58e7d88cdc799dd1f258fe39bcabdba9c30f20386",
         "requires": [
           "decode-kv-recovery"
         ],
-        "after_tree": "b77fa2b402a39aacd5cf0e69a440bc339b43694c",
+        "after_tree": "94f769c31a59aea02449e3d5613f1dd447a3d377",
         "source": "Restore the latest sealed primary history checkpoint after KV exhaustion during prompt evaluation."
+      },
+      {
+        "id": "batch-budget-planning",
+        "path": "backends/patches/polystrata-poly13-batch-budget-planning.patch",
+        "sha256": "53dfb7297879f435debfebf2265875c451d639f56957b4c4ae51bfe26c2f7eb4",
+        "requires": [
+          "engine-runtime"
+        ],
+        "after_tree": "53b924c174bf796883bc15f6dec3d0a116652821",
+        "source": "Account for per-slot KV pages and auxiliary allocations in multi-slot budget planning."
       }
     ]
   }

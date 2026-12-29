@@ -14,7 +14,7 @@ index e01a651220ef48025924725a321848bef3d84da7..9f24ea7a4df79173c8f011d729cf72a1
          fault_ == (engine_.memory_window_ ? "mtp_keep_kv_full" : "decode_kv_full")) {
          fault_used_ = true;
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index a1116d42bafd71ce8abcb6da6bbf735f71aefca3..1519c887a63c4cae8c8acb70a87de19087b34a12 100644
+index bd71ff07545ec88f5a5c00ac165123929f0d81fe..b4112d58af75fe0fa3242608b6cfea92ca50963d 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
 @@ -585,7 +585,8 @@ struct Session {
@@ -49,9 +49,7 @@ index a1116d42bafd71ce8abcb6da6bbf735f71aefca3..1519c887a63c4cae8c8acb70a87de190
              return false;
          }
      }
-@@ -3461,6 +3463,9 @@ int serve(Session& ss) {
-         Session::Result r;
-         bool goes_on = false;
+@@ -3463,4 +3465,7 @@ int serve(Session& ss) {
          int32_t first = -1;   // the token BGEN's read picks
 +#ifdef STRATA_KVMEM
 +        bool reading_primary = false;

@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--decode-oom-only',action='store_true',help='Inject one decode KV failure and retry in the same worker')
     parser.add_argument('--prefill-oom-only',action='store_true',help='Fail a prompt read after a periodic checkpoint and retry without shared history')
     batch_case=parser.add_mutually_exclusive_group()
+    batch_case.add_argument('--direct-prefill-oom',action='store_true',
+        help='With --batch-only, fail a direct prefill while another slot is decoding')
     batch_case.add_argument('--pressure-host-mib',type=int,
         help='With --batch-only, fit one Qwen4 state plus KV but not two (144 MiB for Qwen4-35B Q8_0 KV)')
     batch_case.add_argument('--resident-overlap',action='store_true',
@@ -38,7 +40,7 @@ def main():
         parser.error('KV exhaustion tests require a standalone run')
     if args.mtp_only and (not args.mtp_drafts or args.minimum!=4096 or args.batch_only):
         parser.error('--mtp-only requires --mtp-drafts > 0, --minimum 4096 and no --batch-only')
-    if args.pressure_host_mib is not None or args.resident_overlap:
+    if args.pressure_host_mib is not None or args.resident_overlap or args.direct_prefill_oom:
         if not args.batch_only or args.minimum!=4096 or args.mtp_drafts:
             parser.error('resident batch cases require --batch-only, --minimum 4096 and --mtp-drafts 0')
         if args.pressure_host_mib is not None and args.pressure_host_mib<=0:
@@ -54,6 +56,13 @@ def main():
     config.ignore_eos=args.mtp_only or (args.batch_only and args.mtp_drafts>0) or args.resident_overlap or args.pressure_host_mib is not None
     if args.pressure_host_mib is not None:config.host_mib=args.pressure_host_mib
     if args.resident_overlap:config.sessions=3
+    if args.direct_prefill_oom:
+        config.budget=24576
+        config.reserve=4096
+        config.ignore_eos=True
+        config.fault='prefill_kv_full'
+        os.environ.update(STRATA_KVMEM_ELASTIC_SLOTS='1',KVMEM_POLY_DIRECT_SLOTS='1',
+                          KVMEM_ASYNC_CAPTURE='1',KVMEM_POLY_RETAIN_VIEW='1')
     if args.decode_oom_only:
         config.budget=8192
         config.batch_slots=2
@@ -156,7 +165,7 @@ def main():
                 assert startup, 'missing initial batch KV metrics'
                 report['all_experts_cached']=startup[1]=='1'
                 assert startup[2]=='0',startup[0]
-            def batch(requests,fail_slot=None):
+            def batch(requests,fail_slot=None,expected_error='ERR injected KVMem slot admission failure'):
                 pending=set();events=[]
                 for slot,ids,count in requests:
                     pending.add(slot)
@@ -166,7 +175,7 @@ def main():
                 while pending or len(admitted)<len(requests):
                     line=worker.take();events.append(line)
                     if line.startswith('ERR '):
-                        assert fail_slot is not None and line=='ERR injected KVMem slot admission failure',line
+                        assert fail_slot is not None and line==expected_error,line
                         assert fail_slot not in admitted and pending=={0,fail_slot},events
                         admitted.add(fail_slot);pending.remove(fail_slot)
                         continue
@@ -177,6 +186,24 @@ def main():
                         fields=line.split();assert fields[3]!='error',line;pending.discard(int(fields[1]))
                 checks.append(dict(label='batch_protocol',events=events));save()
                 return events
+            if args.direct_prefill_oom:
+                error='ERR injected KVMem prefill KV exhaustion'
+                events=batch([(0,tokens(256,81),512),(1,tokens(18432,82),8)],
+                             fail_slot=1,expected_error=error)
+                failure=events.index(error)
+                assert 'BADM 0 1' in events[:failure],events
+                assert any(s.startswith('BT 0 ') for s in events[failure:]),events
+                assert any(s.startswith('BDONE 0 512 length ') for s in events[failure:]),events
+                text=log.read_text(encoding='utf-8',errors='replace')
+                releases=re.findall(r'^KVMEM_ELASTIC_SLOTS slot=(\d+) released_bytes=(\d+) mapped_bytes=(\d+)',text,re.M)
+                assert [r[0] for r in releases]==['2','1'],releases
+                assert int(releases[0][1])>0 and int(releases[0][2])>0,releases
+                assert releases[-1][2]=='0',releases
+                report['slot_releases']=releases
+                retry=batch([(1,tokens(128,83),4)])
+                assert any(s.startswith('BDONE 1 4 length ') for s in retry),retry
+                report['status']='PASS'
+                return
             if args.pressure_host_mib is not None:
                 # The last emitted token is pending. Include the actual output
                 # so the endpoint remains a valid choice for the next turn.

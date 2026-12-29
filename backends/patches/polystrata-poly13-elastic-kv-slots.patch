@@ -1,5 +1,5 @@
 diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
-index ef8b2961526b21a537a510c6cb7efd5b85de13a6..5e9bfc98732bd7864d414d4ac7bffdd0e059111e 100644
+index ef8b2961526b21a537a510c6cb7efd5b85de13a6..faa3eb7b1a175a553fb9e04fe9da7a6124196f22 100644
 --- a/engine/src/poly/engine.cpp
 +++ b/engine/src/poly/engine.cpp
 @@ -3017,8 +3017,54 @@ void Engine::move_memory_seq(int from,int to) {
@@ -75,7 +75,7 @@ index ef8b2961526b21a537a510c6cb7efd5b85de13a6..5e9bfc98732bd7864d414d4ac7bffdd0
          opt_.kv_grow = false;
 +#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 +    const char* slots = std::getenv("STRATA_KVMEM_ELASTIC_SLOTS");
-+    if (slots && std::strcmp(slots, "1") == 0 && opt_.memory.budget && opt_.batch > 0) {
++    if (!opt_.plan_budget && slots && std::strcmp(slots, "1") == 0 && opt_.memory.budget && opt_.batch > 0) {
 +        if (!opt_.kv_grow || !opt_.memory.history_reuse || gg_->get("general.architecture")->s != "qwen4exp")
 +            throw std::invalid_argument("elastic KVMem slots require Qwen4, history reuse and growable CUDA KV");
 +        elastic_slots_ = true;
@@ -95,10 +95,18 @@ index ef8b2961526b21a537a510c6cb7efd5b85de13a6..5e9bfc98732bd7864d414d4ac7bffdd0
      if (bound_ != 0) {
          park_bound();
 diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
-index e8a96ac7f133ed2204fa8792b25f33a7d58ec2d1..62c99cbf495a5214b4faca538275f9797f21f9af 100644
+index e8a96ac7f133ed2204fa8792b25f33a7d58ec2d1..c3ad39c2d0a733a2d28f0453cfd28c90e98dae2c 100644
 --- a/engine/src/poly/engine.hpp
 +++ b/engine/src/poly/engine.hpp
-@@ -737,6 +737,10 @@ public:
+@@ -158,6 +158,7 @@ struct Options {
+     bool cold_q2_lut = false;     ///< quantize and repack RAM-resident cold experts to 2-bit T-MAC LUT (--cold-q2-lut)
+     bool stay_near = true;       ///< with several NUMA nodes, keep the CPU threads on the one that holds the experts
+     bool graphs = true;           ///< a token's fixed launches are recorded once, a CUDA graph a layer, and replayed
++    bool plan_budget = false;     ///< quote the fully backed KV window without serving requests
+     bool kv_grow = true;          ///< the attention caches get VRAM as the sequence grows, where the card can map it
+                                   ///< so; false: for the whole context at load, as the expert cache gets the rest
+     int kv_resident = 0;          ///< attention-cache cells kept resident in VRAM (--kv-resident N); 0 = all of them (default)
+@@ -737,6 +738,10 @@ public:
  #ifdef STRATA_KVMEM
      // Transfer an inactive managed owner; native copy_seq keeps its copy semantics.
      void move_memory_seq(int from, int to);
@@ -109,7 +117,7 @@ index e8a96ac7f133ed2204fa8792b25f33a7d58ec2d1..62c99cbf495a5214b4faca538275f979
      KvmemMemory* sequence_memory(int s) const { return s==bound_?memory_.get():seqs_.at(size_t(s)).memory.get(); }
  #endif
  
-@@ -1695,6 +1699,7 @@ protected:
+@@ -1695,6 +1700,7 @@ protected:
      float* memory_batch_outputs_ = nullptr;
  #endif
      int bound_ = 0;
@@ -118,7 +126,7 @@ index e8a96ac7f133ed2204fa8792b25f33a7d58ec2d1..62c99cbf495a5214b4faca538275f979
      size_t again_ = SIZE_MAX;    ///< while alloc_caches() points at the bound sequence's buffers again: the next one
      // The bound sequence's fp16 twin of its int8 caches (Gemma 4's --kv int8): the addresses for the whole and
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..781170d81291ff901023ba844e3fb1dcbbff831c 100644
+index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..a8b4d40e3f6667538f57268635842ab12a47738b 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
 @@ -2517,20 +2517,9 @@ int serve(Session& ss) {
@@ -226,7 +234,26 @@ index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..781170d81291ff901023ba844e3fb1dc
              if (r.gave_way >= 0) {
  #ifdef STRATA_KVMEM
                  if (engine.kvmem_enabled()) {
-@@ -3634,7 +3663,9 @@ int serve(Session& ss) {
+@@ -3575,7 +3604,17 @@ int serve(Session& ss) {
+             try { engine.end_read(); } catch (const std::exception& ce) {
+                 if (is_fatal_gpu_exception(ce)) exit_poly_fatal_gpu(ce.what());
+             }
+-            try { engine.reset(); } catch (const std::exception& ce) {
++            try {
++#ifdef STRATA_KVMEM
++                if (read_in_slot && admit >= 0 && engine.elastic_slots() && engine.bound() == admit + 1) {
++                    // No BADM will follow this failed read. Reset cancels pending
++                    // captures before the idle slot's KV pages are unmapped.
++                    engine.release_finished_slot();
++                    engine.bind(0);
++                } else
++#endif
++                engine.reset();
++            } catch (const std::exception& ce) {
+                 if (is_fatal_gpu_exception(ce)) exit_poly_fatal_gpu(ce.what());
+             }
+             std::printf("ERR %s\n", e.what());
+@@ -3634,7 +3673,9 @@ int serve(Session& ss) {
  #ifdef STRATA_KVMEM
          // YIELDED already transferred this exact prefix and its owner. Do
          // not overwrite the parked slot with an empty admission a second time.
@@ -237,7 +264,7 @@ index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..781170d81291ff901023ba844e3fb1dc
              std::printf("BADM %d 0\n", admit);
              std::fflush(stdout);
              if (read_in_slot) engine.bind(0);
-@@ -3642,8 +3673,6 @@ int serve(Session& ss) {
+@@ -3642,8 +3683,6 @@ int serve(Session& ss) {
  #endif
          if (admit >= 0) {
              Slot& sl = slots[(size_t) admit];
@@ -246,7 +273,7 @@ index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..781170d81291ff901023ba844e3fb1dc
              sl = Slot{};
              try {
  #ifdef STRATA_KVMEM
-@@ -3659,6 +3688,10 @@ int serve(Session& ss) {
+@@ -3659,6 +3698,10 @@ int serve(Session& ss) {
                      sl.managed_history=std::move(ss.managed_history);
                      sl.held=engine.memory_options().history_reuse?sl.managed_history.tokens():ids;
                      ss.managed_history={};
@@ -257,3 +284,55 @@ index 03c109ca3e19dc3ac7832f02fbecc8107d91a88f..781170d81291ff901023ba844e3fb1dc
                  } else
  #endif
                  {
+@@ -4315,7 +4358,6 @@ int main(int argc, char** argv) {
+     CacheFlags cache;
+     Sampling s;
+     bool want_serve = false;
+-    bool plan_budget = false;   // --kvmem-plan-budget (KVMem builds only)
+     long long max_new = 32;
+     int top_probs = 0, lookup = 3, image_pad = -1, check = 0;
+     bool stagger = false;   // --check-stagger
+@@ -4380,7 +4422,7 @@ int main(int argc, char** argv) {
+             return uint32_t(number);
+         };
+         bool kvmem_opt = true;
+-        if (a == "--kvmem-plan-budget") plan_budget = true;
++        if (a == "--kvmem-plan-budget") o.plan_budget = true;
+         else if (a == "--kvmem-block-tokens") o.memory.block_tokens = uint32_t(integer(64));
+         else if (a == "--kvmem-budget") o.memory.budget = uint32_t(integer(INT32_MAX));
+         else if (a == "--kvmem-gen-reserve") o.memory.reserve = uint32_t(integer(INT32_MAX));
+@@ -4690,14 +4732,14 @@ int main(int argc, char** argv) {
+             return 2;
+         }
+     }
+-    if (o.model.empty() || (!want_serve && ids.empty() && !plan_budget) || max_new < 1) {
++    if (o.model.empty() || (!want_serve && ids.empty() && !o.plan_budget) || max_new < 1) {
+         if (argc <= 1) {
+             usage();
+             return 2;
+         }
+         if (o.model.empty()) {
+             std::fprintf(stderr, "strata-poly: missing --model FILE.gguf (run with --help for usage)\n");
+-        } else if (!want_serve && ids.empty() && !plan_budget) {
++        } else if (!want_serve && ids.empty() && !o.plan_budget) {
+             std::fprintf(stderr, "strata-poly: pass --serve or --tokens ID,ID,... (run with --help for usage)\n");
+         } else {
+             std::fprintf(stderr, "strata-poly: --max-new must be at least 1\n");
+@@ -4745,7 +4787,7 @@ int main(int argc, char** argv) {
+     }
+ #ifdef STRATA_KVMEM
+     // The planner quotes a fully backed window beside the loaded experts.
+-    if (plan_budget) o.kv_grow = false;
++    if (o.plan_budget) o.kv_grow = false;
+ #endif
+     if (!o.kv_grow && o.kv_resident > 0) {
+         std::fprintf(stderr, "strata-poly: --kv-whole takes precedence over --kv-resident (caches fully resident in VRAM)\n");
+@@ -4935,7 +4977,7 @@ int main(int argc, char** argv) {
+                          std::min(64, engine.max_burst_window()));
+         int rc = 0;
+ #ifdef STRATA_KVMEM
+-        if (plan_budget) {
++        if (o.plan_budget) {
+             rc = plan_kvmem_budget(engine, o);
+         } else
+ #endif

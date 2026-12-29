@@ -18,7 +18,7 @@ index e36592054f84d7d17321cce5598d0bdadc098963..e01a651220ef48025924725a321848be
              "KVMem commit is not a complete evaluated prefix");
      const uint64_t first = stamp_.frontier, end = first + uint64_t(n);
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index 781170d81291ff901023ba844e3fb1dcbbff831c..a1116d42bafd71ce8abcb6da6bbf735f71aefca3 100644
+index a8b4d40e3f6667538f57268635842ab12a47738b..bd71ff07545ec88f5a5c00ac165123929f0d81fe 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
 @@ -584,6 +584,30 @@ struct Session {

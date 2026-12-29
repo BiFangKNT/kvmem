@@ -563,6 +563,36 @@ CPU/GPU scheduling made the original repeated-prefix byte comparison unstable
 at both block sizes. Fixed routing produced identical accepted KV, recurrent
 state and Mean-K, including the additional 31- and 159-token prefix cases.
 
+## Maintaining the personal PolyStrata patches
+
+This fork pins the official KVMem prefix through `worker-spin` at
+`a0d40aca`. Keep the personal layers at the end of `backends/versions.json`.
+The standard backend preparation script remains the build entry point.
+
+| Personal layers | What to check before replacing them |
+| --- | --- |
+| `elastic-kv-slots` | Lazy mapping, handoff, release after capture, active slot survival and three-session restoration |
+| `decode-kv-recovery` then `prefill-kv-recovery` | Same-session checkpoint recovery for solo decode, MTP and primary prefill, without recovering an unrelated slot |
+| `batch-budget-planning` | Per-slot pages, shared allocations and budget ceilings with and without elastic slots |
+
+Before merging an upstream update, run these commands with the backend
+submodule initialized and both revisions available locally.
+
+```sh
+uv run --no-project python tools/polystrata/check_personal_stack.py
+uv run --no-project python tools/polystrata/check_personal_stack.py --upstream upstream/master
+```
+
+The check replays both stacks in temporary Git storage and tests each
+personal layer with only its declared personal prerequisites. Exit 1
+requires review, even when a changed upstream tree accepts every patch.
+Exit 2 indicates an invalid stack or an incomplete check. A clean replay
+checks patch compatibility only. Compare upstream behavior against the
+table, remove duplicated logic, then regenerate the ordered hashes and
+update the pinned revision and overlap map in the checker. Run the
+sequence buffer, cache admission and KV recovery tests and repeat the
+single-request and three-session benchmarks before deploying.
+
 ## Qwen4 batch KV allocation
 
 Set `STRATA_KVMEM_ELASTIC_SLOTS=1` to leave idle Qwen4 batch slots
@@ -570,6 +600,21 @@ unmapped on a single CUDA GPU. This requires history reuse, a positive
 native `--batch` count and growable KV. Avoid `--kv-whole`,
 `STRATA_KVMEM_LAZY_KV=0` and frozen expert placement. The primary sequence follows the
 standard bounded KV growth policy.
+
+`--kvmem-plan-budget` keeps the requested batch count and prices a fully
+mapped KV window even when elastic slots are enabled in the environment.
+Both budget ceilings and `runtime_bytes` account for the primary sequence
+and every batch slot. `payload_bytes_per_token` describes one sequence.
+For batch planning, both the loaded and proposed windows include whole
+device pages for each KV buffer. `kv_padding_bytes` reports the extra
+bytes included in `runtime_bytes` for the loaded window. The planner keeps
+fixed workspaces at their measured size and recalculates attention statistics
+and sampling buffers for each candidate budget, including the generation
+reserve. Shared buffers count once. The estimate with the expert arena
+released applies the same safety rule to the larger pool and reports
+`arena_yield_safety_bytes`. Neither estimate measures peak inference memory.
+The worker exits after reporting the plan. Serving with elastic slots
+still requires growable KV.
 
 Completed slots release their mapped KV pages after pending captures
 drain and history retention finishes. A slot transferred back to sequence
@@ -585,6 +630,10 @@ released at completion and the remaining mapped KV bytes across batch slots.
 Run `tools/polystrata/cache_admission_test.py --batch-only --mtp-drafts 2`
 with the switch enabled and the usual `--worker`, `--model`, `--gpu` and
 `--out` arguments to check release, remapping and history restoration.
+Use `--batch-only --direct-prefill-oom` without drafts to inject a failed
+direct read while another slot is decoding. The test checks that the
+failed slot releases its pages, the other request finishes, and the
+vacated slot accepts a new request.
 
 With history reuse enabled, KV exhaustion during primary prompt evaluation
 or solo decoding still returns `ERR`. The worker first tries to restore the
