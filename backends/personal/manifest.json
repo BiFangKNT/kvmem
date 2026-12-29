@@ -1,6 +1,6 @@
 {
   "backend": "polystrata",
-  "upstream": "5c954c47af92d8efe6948458fbe22c6f7cd4018b",
+  "upstream": "6b0cc95345ac7e9821e6044ddd2eaf1df8c5b16c",
   "patches": [
     {
       "id": "elastic-slot-release",
