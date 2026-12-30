@@ -1,17 +1,18 @@
 """Exercise personal layers in disposable Git repositories, without the submodule."""
-from contextlib import redirect_stderr, redirect_stdout
+
 import importlib.util
-from io import StringIO
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 
-def script(name):
-    path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
+def script(name, directory="scripts"):
+    path = Path(__file__).resolve().parents[1] / directory / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -20,17 +21,30 @@ def script(name):
 
 stack = script("personal-stack")
 official = script("prepare-backends")
+backend = script("verify_backend", "backends/personal")
 
 
 def edit(name, before, after):
-    return (f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
-            f"@@ -1 +1 @@\n-{before}\n+{after}\n").encode()
+    return (
+        f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+        f"@@ -1 +1 @@\n-{before}\n+{after}\n"
+    ).encode()
 
 
 def commit(repo, *files):
     stack.git(repo, "update-index", "--add", "--", *files)
-    stack.git(repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-              "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+    stack.git(
+        repo,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    )
     return stack.resolve(repo, "HEAD")
 
 
@@ -56,25 +70,48 @@ class PersonalStackTest(unittest.TestCase):
         with stack.scratch(self.repo) as run:
             run("read-tree", base)
             tree = stack.apply(run, "official", data)
-        entry = dict(path=stack.BACKEND, base_commit=base, patched_tree=tree,
-                     track_a_tree=tree, patches=[dict(id="official", path=path, requires=[],
-                                                     track="A", sha256=stack.sha(data), after_tree=tree)])
+        entry = {
+            "path": stack.BACKEND,
+            "upstream": "fixture",
+            "base_commit": base,
+            "patched_tree": tree,
+            "track_a_tree": tree,
+            "patches": [
+                {
+                    "id": "official",
+                    "path": path,
+                    "requires": [],
+                    "track": "A",
+                    "sha256": stack.sha(data),
+                    "after_tree": tree,
+                }
+            ],
+        }
         entry["patches"][0]["source"] = "upstream’s fixture"
-        (self.root / stack.VERSIONS).write_bytes(stack.encode({"polystrata": entry}, ensure_ascii=True))
+        (self.root / stack.VERSIONS).write_bytes(
+            stack.encode({"polystrata": entry}, ensure_ascii=True)
+        )
         self.pin = commit(self.root, stack.VERSIONS, path)
         self.layers = []
-        for key, patch in [("other", edit("b", "base", "other")),
-                           ("first", edit("a", "official", "first")),
-                           ("second", edit("a", "first", "second"))]:
-            (self.folder / f"{key}.patch").write_bytes(patch)
-            self.layers.append(dict(id=key, source="test", sha256=stack.sha(patch)))
+        for key, patch_data in [
+            ("other", edit("b", "base", "other")),
+            ("first", edit("a", "official", "first")),
+            ("second", edit("a", "first", "second")),
+        ]:
+            (self.folder / f"{key}.patch").write_bytes(patch_data)
+            self.layers.append(
+                {"id": key, "source": "test", "sha256": stack.sha(patch_data)}
+            )
         self.layers[1]["upstream_requires"] = ["official"]
         self.layers[2]["requires"] = ["first"]
         self.save()
 
     def save(self):
-        self.manifest.write_bytes(stack.encode(dict(backend="polystrata", upstream=self.pin,
-                                                    patches=self.layers)))
+        self.manifest.write_bytes(
+            stack.encode(
+                {"backend": "polystrata", "upstream": self.pin, "patches": self.layers}
+            )
+        )
 
     def invoke(self, *args, error=None):
         stderr = StringIO()
@@ -87,17 +124,99 @@ class PersonalStackTest(unittest.TestCase):
                 self.assertEqual(exc.exception.code, 1)
                 self.assertIn(error, stderr.getvalue())
 
+    def build_fixture(self, *selection):
+        directory = self.root / "daily"
+        self.invoke("prepare", *selection, "--out", directory)
+        worker = directory / "build/strata-poly"
+        worker.parent.mkdir()
+        worker.write_bytes(b"built worker")
+        files = {
+            "build/strata-poly": worker,
+            "polystrata.json": directory / "polystrata.json",
+            stack.VERSIONS: self.root / stack.VERSIONS,
+            stack.PERSONAL + "/manifest.json": self.manifest,
+        }
+        receipt = directory / "BUILD.sha256"
+        receipt.write_bytes(
+            "".join(
+                f"{stack.sha(path.read_bytes())}  {name}\n"
+                for name, path in files.items()
+            ).encode()
+        )
+        pin = directory / "target.json"
+        return (
+            worker,
+            pin,
+            receipt,
+            ("baseline", "--prepared", directory, "--checksums", receipt, "--out", pin),
+        )
+
+    def test_worker_pin_checks_executable_and_metadata(self):
+        worker, pin, receipt, command = self.build_fixture()
+        self.invoke(*command)
+        identity = backend.verify(worker, pin, self.root)
+        self.assertEqual(identity["worker_sha256"], stack.sha(b"built worker"))
+        self.assertEqual(identity["upstream"], self.pin)
+        self.assertEqual(identity["personal_layers"], ["other", "first", "second"])
+        self.assertNotEqual(identity["patched_tree"], identity["official_tree"])
+        for path in (
+            worker,
+            self.manifest,
+            self.root / stack.VERSIONS,
+            receipt,
+            pin.parent / "polystrata.json",
+        ):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                with self.assertRaisesRegex(ValueError, "expected .*sha256"):
+                    backend.verify(worker, pin, self.root)
+                path.write_bytes(original)
+        self.invoke(*command, error="output already exists")
+
+    def test_worker_pin_requires_explicit_official_selection(self):
+        worker, pin, _receipt, command = self.build_fixture("--official")
+        self.invoke(*command, error="prepared tree differs")
+        self.assertFalse(pin.exists())
+        self.invoke(*command, "--official")
+        self.assertEqual(backend.verify(worker, pin, self.root)["personal_layers"], [])
+
+    def test_worker_pin_rejects_invalid_receipt_and_stale_source(self):
+        _worker, pin, receipt, command = self.build_fixture("--only", "first")
+        self.invoke(*command, error="prepared tree differs")
+        command += ("--only", "first")
+        original = receipt.read_bytes()
+        for data, reason in [
+            (original + original, "duplicate build checksum"),
+            (original.split(b"\n", 1)[1], "exactly one"),
+            (
+                original.replace(b"polystrata.json", b"other.json"),
+                "mismatched build checksum",
+            ),
+        ]:
+            receipt.write_bytes(data)
+            self.invoke(*command, error=reason)
+            self.assertFalse(pin.exists())
+        receipt.write_bytes(original)
+        (pin.parent / "polystrata/a").write_bytes(b"stale\n")
+        self.invoke(*command, error="prepared files differ")
+        self.assertFalse(pin.exists())
+
     def test_export_minimal_closure_and_verify_with_official_tool(self):
         out = self.root / "export.diff"
         self.invoke("export", "--only", "second", "--out", out)
         stack.git(self.root, "apply", "--check", str(out))
         stack.git(self.root, "apply", str(out))
-        self.assertIn(b"upstream\\u2019s fixture", (self.root / stack.VERSIONS).read_bytes())
+        self.assertIn(
+            b"upstream\\u2019s fixture", (self.root / stack.VERSIONS).read_bytes()
+        )
         self.addCleanup(setattr, official, "ROOT", official.ROOT)
         official.ROOT = self.root
         entry = json.loads((self.root / stack.VERSIONS).read_bytes())["polystrata"]
         patches = official.patch_series("polystrata", entry)
-        self.assertEqual([item["id"] for item in patches], ["official", "first", "second"])
+        self.assertEqual(
+            [item["id"] for item in patches], ["official", "first", "second"]
+        )
         self.assertEqual(patches[-1]["requires"], ["first"])
         self.assertEqual(entry["track_a_tree"], patches[0]["after_tree"])
         official.verify_patch_series(self.repo, entry, patches)
@@ -120,12 +239,14 @@ class PersonalStackTest(unittest.TestCase):
         patch = self.folder / "new.patch"
         self.invoke("capture", "--from", out, "--files", "a", "c", "--out", patch)
         self.assertNotIn(b"unrelated", patch.read_bytes())
-        self.layers[2] = dict(id="new", source="test", requires=["first"])
+        self.layers[2] = {"id": "new", "source": "test", "requires": ["first"]}
         (self.folder / "second.patch").unlink()
         self.save()
         self.invoke("refresh")
-        self.assertEqual(json.loads(self.manifest.read_bytes())["patches"][-1]["sha256"],
-                         stack.sha(patch.read_bytes()))
+        self.assertEqual(
+            json.loads(self.manifest.read_bytes())["patches"][-1]["sha256"],
+            stack.sha(patch.read_bytes()),
+        )
         built = self.root / "built"
         self.invoke("prepare", "--out", built)
         self.assertEqual((built / "polystrata/c").read_bytes(), b"\x00binary\n")
@@ -157,9 +278,11 @@ class PersonalStackTest(unittest.TestCase):
         extra = self.folder / "extra.patch"
         extra.write_bytes(edit("a", "base", "official"))
         self.invoke("check", error="unlisted personal patches")
-        self.invoke("prepare", "--out", self.root / "daily", error="unlisted personal patches")
+        self.invoke(
+            "prepare", "--out", self.root / "daily", error="unlisted personal patches"
+        )
         self.assertFalse((self.root / "daily").exists())
-        self.layers.append(dict(id="extra", source="already upstream"))
+        self.layers.append({"id": "extra", "source": "already upstream"})
         self.save()
         self.invoke("refresh", error="reverse applies")
 
@@ -173,11 +296,17 @@ class PersonalStackTest(unittest.TestCase):
             dacl = 0x04  # DACL_SECURITY_INFORMATION
             security.GetFileSecurityW(str(path), dacl, None, 0, ctypes.byref(size))
             descriptor = ctypes.create_string_buffer(size.value)
-            self.assertTrue(security.GetFileSecurityW(
-                str(path), dacl, descriptor, size.value, ctypes.byref(size)))
+            self.assertTrue(
+                security.GetFileSecurityW(
+                    str(path), dacl, descriptor, size.value, ctypes.byref(size)
+                )
+            )
             control, revision = ctypes.c_ushort(), ctypes.c_ulong()
-            self.assertTrue(security.GetSecurityDescriptorControl(
-                descriptor, ctypes.byref(control), ctypes.byref(revision)))
+            self.assertTrue(
+                security.GetSecurityDescriptorControl(
+                    descriptor, ctypes.byref(control), ctypes.byref(revision)
+                )
+            )
             return bool(control.value & 0x1000)  # SE_DACL_PROTECTED
 
         out = self.root / "prepared"
@@ -197,9 +326,11 @@ class PersonalStackTest(unittest.TestCase):
             self.assertEqual(target.read_bytes(), before)
             raise PermissionError("in use")
 
-        with patch.object(Path, "replace", fail_replace):
-            with self.assertRaisesRegex(PermissionError, "in use"):
-                stack.replace_manifest(self.manifest, b"new")
+        with (
+            patch.object(Path, "replace", fail_replace),
+            self.assertRaisesRegex(PermissionError, "in use"),
+        ):
+            stack.replace_manifest(self.manifest, b"new")
         self.assertEqual(self.manifest.read_bytes(), before)
         self.assertEqual(set(self.folder.iterdir()), contents)
 
@@ -259,8 +390,12 @@ class PersonalStackTest(unittest.TestCase):
         self.invoke("check", "--prepared", out)
         (out / "polystrata/b").unlink()
         (out / "backends/patches/test-first.patch").unlink()
-        self.invoke("check", "--prepared", out,
-                    error="polystrata/b\nbackends/patches/test-first.patch")
+        self.invoke(
+            "check",
+            "--prepared",
+            out,
+            error="polystrata/b\nbackends/patches/test-first.patch",
+        )
         self.assertEqual((out / "polystrata/a").read_bytes(), b"local edit\n")
 
     def test_capture_reports_missing_files_and_only_records_named_deletions(self):
@@ -271,7 +406,10 @@ class PersonalStackTest(unittest.TestCase):
         target = self.root / "delete.patch"
         stderr = StringIO()
         with redirect_stderr(stderr), redirect_stdout(StringIO()):
-            stack.main(["capture", "--from", str(out), "--files", "b", "--out", str(target)], self.root)
+            stack.main(
+                ["capture", "--from", str(out), "--files", "b", "--out", str(target)],
+                self.root,
+            )
         self.assertIn("polystrata/a\npolystrata/b", stderr.getvalue())
         self.assertIn(b"diff --git a/b b/b", target.read_bytes())
         self.assertNotIn(b"diff --git a/a b/a", target.read_bytes())
@@ -280,14 +418,30 @@ class PersonalStackTest(unittest.TestCase):
         out = self.root / "prepared"
         self.invoke("prepare", "--official", "--out", out)
         patch = self.root / "candidate.patch"
-        self.invoke("capture", "--from", out, "--files", "../polystrata.json", "--out", patch,
-                    error="relative source file")
+        self.invoke(
+            "capture",
+            "--from",
+            out,
+            "--files",
+            "../polystrata.json",
+            "--out",
+            patch,
+            error="relative source file",
+        )
         metadata = out / "polystrata.json"
         entry = json.loads(metadata.read_bytes())
         entry["patched_tree"] = "0" * 40
         metadata.write_bytes(stack.encode(entry))
-        self.invoke("capture", "--from", out, "--files", "a", "--out", patch,
-                    error="prepared tree differs")
+        self.invoke(
+            "capture",
+            "--from",
+            out,
+            "--files",
+            "a",
+            "--out",
+            patch,
+            error="prepared tree differs",
+        )
         self.assertFalse(patch.exists())
 
     def test_drift_requires_explicit_review(self):
@@ -314,7 +468,9 @@ class PersonalStackTest(unittest.TestCase):
         layers = {item["id"]: item for item in (first, other, second)}
         implicit = stack.select(layers, ["other", "second"])
         self.assertEqual(implicit, [first, other, second])
-        self.assertEqual(stack.select(layers, [item["id"] for item in implicit]), implicit)
+        self.assertEqual(
+            stack.select(layers, [item["id"] for item in implicit]), implicit
+        )
 
     def test_selection_order_and_errors(self):
         layers = stack.layers_by_id({"backend": "polystrata", "patches": self.layers})

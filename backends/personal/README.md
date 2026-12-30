@@ -51,10 +51,41 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 使用独立构建目录。启动时让 `tools/polystrata/server.py` 的 `--source` 指向
 `build/daily/polystrata`，`--worker` 指向该次构建的程序。准备源码不会替换已部署的服务。
 
+## 固定测试后端
+
+在模型加载前核对测试目标，避免把日常部署的旧程序当作新分支的测试结果。
+每次构建使用独立目录。以下示例中，构建机的工作目录包含本次准备的
+`polystrata/`、`polystrata.json`、同一份 KVMem 源码及清单，以及 CMake 的 `build/`。
+编译成功后立即保存构建清单，使用相对路径。Windows 的程序名为 `build/strata-poly.exe`。
+
+```bash
+sha256sum build/strata-poly polystrata.json backends/versions.json backends/personal/manifest.json > BUILD.sha256
+```
+
+把这份 `BUILD.sha256` 带回开发机。在当前 personal 仓库中执行下列命令。
+工具会重放补丁，严格核对准备目录及清单，再从编译时的记录中取出预期程序哈希。
+默认要求完整个人组合，验证对照组时须明确传入 `--official` 或 `--only ID`。
+每次为新基线选择新输出文件。
+
+```powershell
+uv run --no-project python scripts/personal-stack.py baseline --prepared build/daily --checksums build/daily/BUILD.sha256 --out build/daily/target.json
+```
+
+将生成的 `target.json` 放在测试机的原始 `BUILD.sha256` 和 `polystrata.json` 旁。
+测试脚本从所在仓库读取官方和个人清单。两个个人 GPU 测试都要求 `--baseline`，
+启动前检查清单和实际程序的 SHA-256，失败时先检查选用的构建。构建清单必须来自
+可信的编译步骤，不能在测试前用待测程序重新生成。清单用于发现版本混用和落盘变化，
+无法证明一个来源未知的程序由哪些源码编译。
+
+其他调优脚本可以在创建进程前调用 `verify_backend.verify(worker, baseline)`，
+使用其返回的 `worker` 绝对路径启动程序，并把返回值写入报告。也可单独运行下面的
+校验命令；标准输出是一行 JSON，包含后端版本、上游提交、官方与实际源码树、个人层和程序哈希。
+
 ## 验证移植
 
 从仓库根目录运行。下列 GPU 用例使用独占的空闲 GPU 和本地 Qwen4 模型，
-环境变量 `WORKER`、`MODEL`、`GPU` 分别指定已编译的程序、模型首个分片和 GPU UUID。
+环境变量 `WORKER`、`MODEL`、`GPU`、`BASELINE` 分别指定已编译的程序、模型首个分片、
+GPU UUID 和上一步生成的 `target.json`。
 在测试前先对未修改的组合目录执行严格复查。
 
 两个 GPU 验证脚本都显式设置 `STRATA_POLY_MIRROR=0`，与日常启动配置一致。
@@ -65,14 +96,16 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 uv run --no-project python tools/polystrata/test_batch_budget.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_attention_rows.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_sequence_buffers.py --source build/daily/polystrata
+uv run --no-project python backends/personal/verify_backend.py --worker "$WORKER" --baseline "$BASELINE"
 for mode in sessions admission direct; do
   uv run --no-project python backends/personal/verify_slots.py --case "$mode" \
-    --worker "$WORKER" --model "$MODEL" --gpu "$GPU" --out build/slot-tests || exit 1
+    --worker "$WORKER" --baseline "$BASELINE" --model "$MODEL" --gpu "$GPU" --out build/slot-tests || exit 1
 done
 CUDA_VISIBLE_DEVICES="$GPU" uv run --no-project python backends/personal/verify_budget.py \
-  --worker "$WORKER" --model "$MODEL" --slots 3
+  --worker "$WORKER" --baseline "$BASELINE" --model "$MODEL" --slots 3
 ```
 
+两项测试都将后端身份写入标准输出的首行。槽测试还在日志旁保存 `<case>.backend.json`。
 `sessions` 在 53,760 预算下重叠运行三路请求并逐一回访，检查复用前缀和副槽映射归零。
 `admission` 与 `direct` 分别注入移交失败和直接预填失败，检查另一路继续生成及失败槽的复用。
 这两项不制造真实显存耗尽。`verify_budget.py` 用小窗口探测上限，重新加载该值和再加一个块的值，
