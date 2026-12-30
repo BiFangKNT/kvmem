@@ -1,13 +1,13 @@
-"""Compile the personal budget calculations against fixed CPU test inputs."""
+"""Exercise native multi-sequence budget sizing and page boundaries on the CPU."""
 import argparse
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/polystrata"))
 from test_attention_rows import function
+
+ROOT = Path(__file__).resolve().parents[2]
 
 HARNESS = r'''
 #include <algorithm>
@@ -88,7 +88,7 @@ int main() {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source", type=Path, default=Path(os.environ.get("POLYSTRATA_SOURCE", ROOT / "backends/polystrata")))
     args = parser.parse_args()
     poly = args.source / "engine/src/poly"
     engine = (poly / "engine.cpp").read_text(encoding="utf-8")
@@ -98,7 +98,7 @@ def main():
         function(engine, "uint64_t Engine::kvmem_budget_capacity("),
         function((poly / "qwen4.cpp").read_text(encoding="utf-8"), "KvmemCaptureSize Qwen4::kvmem_capture_size("),
     ])
-    with tempfile.TemporaryDirectory(prefix="personal-budget-") as temp:
+    with tempfile.TemporaryDirectory(prefix="poly-budget-") as temp:
         source = Path(temp) / "budget.cpp"
         binary = Path(temp) / ("budget.exe" if os.name == "nt" else "budget")
         source.write_text(HARNESS.replace("@CAPTURE@", capture).replace("@FUNCTION@", body), encoding="utf-8")

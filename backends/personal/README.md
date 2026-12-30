@@ -9,9 +9,10 @@
 | 个人补丁 | 上游已有行为 | 本地增加的行为 |
 |---|---|---|
 | `elastic-slot-release` | `lazy-batch-slots` 让空闲副槽在启动时不映射 KV | 移交前先检查容量。请求完成后等待捕获结束、保留历史，再释放副槽 KV 页。移回主序列时也释放已腾空的副槽。 |
-| `batch-budget-planning` | `--kvmem-plan-budget` 报告预算上限 | 计入主序列及每个副槽的独立页对齐、随窗口变化的采样与统计缓冲区，并在专家缓存让出空间后重新计算安全余量。 |
 
-这两层可以分别用 `--only` 选择。poly.13 的 decode 和 prefill 恢复已由上游
+`batch-budget-planning` 已随上游 #599 合入官方补丁链，`--official` 和个人组合均包含
+多槽预算修复。用 `--only elastic-slot-release` 可以单独验证弹性槽的增量。
+poly.13 的 decode 和 prefill 恢复已由上游
 `kv-full-recovery` 提供。保留上游对 Qwen4 状态格式、主序列归属及非 Layerwise 模式的限制。
 
 副槽释放沿用 `STRATA_KVMEM_ELASTIC_SLOTS=1`。它需要单卡 CUDA Qwen4、可增长 KV、
@@ -61,7 +62,7 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 这样可降低加载时专家锁页镜像与模型文件缓存同时占用内存引发系统 OOM 的风险。
 
 ```bash
-uv run --no-project python backends/personal/verify_shapes.py --source build/daily/polystrata
+uv run --no-project python tools/polystrata/test_batch_budget.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_attention_rows.py --source build/daily/polystrata
 uv run --no-project python tools/polystrata/test_sequence_buffers.py --source build/daily/polystrata
 for mode in sessions admission direct; do

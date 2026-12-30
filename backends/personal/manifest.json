@@ -1,6 +1,6 @@
 {
   "backend": "polystrata",
-  "upstream": "6b0cc95345ac7e9821e6044ddd2eaf1df8c5b16c",
+  "upstream": "21abd8ee2596765993ca583154e10fe1e839f08e",
   "patches": [
     {
       "id": "elastic-slot-release",
@@ -11,18 +11,6 @@
         "managed-prefill"
       ],
       "sha256": "d48dd945e3e54c45aa1956abeadfef1c9ccccd90b281e07c265e0d2da562c2ed"
-    },
-    {
-      "id": "batch-budget-planning",
-      "source": "Price per-sequence KV reservations and capacity-dependent capture buffers in both budget ceilings.",
-      "requires": [],
-      "upstream_requires": [
-        "engine-runtime",
-        "qwen4-kvmem",
-        "qwen35-gemma4-kvmem",
-        "inkling2-kvmem"
-      ],
-      "sha256": "02de1333ea8d9da4c28abf09574ce4f9bdf3942bea56f139833aacd783504fe6"
     }
   ]
 }
