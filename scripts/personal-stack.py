@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = "backends/versions.json"
@@ -309,13 +311,29 @@ def check_files(run, directory, entry, files, *, strict):
     print(f"verified checkout: {actual}")
 
 
+def replace_manifest(path, data):
+    # A file moved out of a private temp directory can retain its restrictive
+    # Windows ACL. Create it next to the destination so it inherits normally.
+    temp = path.with_name(f".manifest-{uuid.uuid4().hex}.tmp")
+    stream = temp.open("xb")
+    try:
+        with stream:
+            stream.write(data)
+        temp.replace(path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def prepare(run, out, entry, files):
     # Publish only complete builds. Never reset or clean a user's prepared sources.
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".personal-", dir=out.parent) as temp:
-        stage = Path(temp) / "stage"
+    # As with the manifest, inherit the output parent's ACL before publishing.
+    stage = out.with_name(f".personal-{uuid.uuid4().hex}")
+    stage.mkdir()
+    try:
         source = stage / "polystrata"
-        source.mkdir(parents=True)
+        source.mkdir()
         run("checkout-index", "--all", f"--prefix={source.as_posix()}/")
         (stage / "polystrata.json").write_bytes(encode(entry))
         for name, data in files.items():
@@ -324,6 +342,9 @@ def prepare(run, out, entry, files):
             path.write_bytes(data)
         check_files(run, stage, entry, files, strict=True)
         stage.rename(out)
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
     print(f"source: {out / 'polystrata'}")
 
 
@@ -418,10 +439,7 @@ def execute(args, root):
                 check_files(run, directory, entry, files, strict=args.strict)
                 print(f"all expected files present: {directory}")
         elif refresh:
-            with tempfile.TemporaryDirectory(dir=folder) as tmp:
-                path = Path(tmp) / "manifest.json"
-                path.write_bytes(encode(manifest))
-                path.replace(manifest_path)
+            replace_manifest(manifest_path, encode(manifest))
         elif args.command == "export":
             # Preserve the upstream spelling of non-ASCII characters.
             escaped = encode(versions, ensure_ascii=True) == raw

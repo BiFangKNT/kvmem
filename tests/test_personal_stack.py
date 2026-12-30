@@ -3,6 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -162,6 +163,46 @@ class PersonalStackTest(unittest.TestCase):
         self.save()
         self.invoke("refresh", error="reverse applies")
 
+    @unittest.skipUnless(os.name == "nt", "Windows DACL inheritance")
+    def test_published_files_inherit_windows_permissions(self):
+        import ctypes
+
+        def protected(path):
+            security = ctypes.windll.advapi32
+            size = ctypes.c_ulong()
+            dacl = 0x04  # DACL_SECURITY_INFORMATION
+            security.GetFileSecurityW(str(path), dacl, None, 0, ctypes.byref(size))
+            descriptor = ctypes.create_string_buffer(size.value)
+            self.assertTrue(security.GetFileSecurityW(
+                str(path), dacl, descriptor, size.value, ctypes.byref(size)))
+            control, revision = ctypes.c_ushort(), ctypes.c_ulong()
+            self.assertTrue(security.GetSecurityDescriptorControl(
+                descriptor, ctypes.byref(control), ctypes.byref(revision)))
+            return bool(control.value & 0x1000)  # SE_DACL_PROTECTED
+
+        out = self.root / "prepared"
+        self.invoke("refresh")
+        self.invoke("prepare", "--out", out)
+        for path in (self.manifest, out, out / "polystrata.json", out / "polystrata/a"):
+            self.assertFalse(protected(path), path)
+
+    def test_refresh_replace_failure_keeps_manifest_and_cleans_temp(self):
+        before = self.manifest.read_bytes()
+        contents = set(self.folder.iterdir())
+
+        def fail_replace(temp, target):
+            self.assertEqual(target, self.manifest)
+            self.assertEqual(temp.parent, target.parent)
+            self.assertEqual(temp.read_bytes(), b"new")
+            self.assertEqual(target.read_bytes(), before)
+            raise PermissionError("in use")
+
+        with patch.object(Path, "replace", fail_replace):
+            with self.assertRaisesRegex(PermissionError, "in use"):
+                stack.replace_manifest(self.manifest, b"new")
+        self.assertEqual(self.manifest.read_bytes(), before)
+        self.assertEqual(set(self.folder.iterdir()), contents)
+
     def test_prepare_reports_deletions_before_publishing(self):
         out = self.root / "prepared"
         git = stack.git
@@ -177,6 +218,7 @@ class PersonalStackTest(unittest.TestCase):
         with patch.object(stack, "git", remove_after_checkout):
             self.invoke("prepare", "--out", out, error="polystrata/a\npolystrata/b")
         self.assertFalse(out.exists())
+        self.assertEqual(list(out.parent.glob(".personal-*")), [])
 
     def test_prepare_rejects_same_size_edit_before_publishing(self):
         out = self.root / "prepared"
