@@ -69,8 +69,10 @@ def main():
                       KVMEM_POLY_DIRECT_SLOTS=str(int(direct)),
                       KVMEM_ASYNC_CAPTURE="1", KVMEM_POLY_RETAIN_VIEW="1")
     faults = {"direct": "prefill_kv_full", "admission": "slot_admission"}
+    # Split GGUFs may be assembled as sibling symlinks to shared model shards.
+    # The worker derives the next shard's name from the path of the first one.
     config = argparse.Namespace(
-        worker=args.worker.resolve(), model=args.model.resolve(), gpu=args.gpu, scenario="admission",
+        worker=args.worker.resolve(), model=args.model.absolute(), gpu=args.gpu, scenario="admission",
         context=262144, threads=8, batch=512, stage=512, swaps=64, whole=False, no_graphs=False,
         mode="kvmem", budget=53760, reserve=4096, host_mib=12288, sink=10240, recent=1024,
         aggregation="mean", verify=True, lrfu=False, history_reuse=True, sessions=8, session_metrics=True,
