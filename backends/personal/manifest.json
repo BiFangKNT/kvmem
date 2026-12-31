@@ -1,6 +1,10 @@
 {
   "backend": "polystrata",
   "upstream": "f30e13f4c92b8412743686de3309cf8076410b72",
+  "launcher": {
+    "upstream_blob": "36bab86cca6cf60ef5c45bdf26c7ac7997c69a64",
+    "personal_blob": "828cb742b67f823329a4d2ea6f7572281677329f"
+  },
   "patches": [
     {
       "id": "elastic-slot-release",
@@ -11,6 +15,15 @@
         "managed-prefill"
       ],
       "sha256": "d48dd945e3e54c45aa1956abeadfef1c9ccccd90b281e07c265e0d2da562c2ed"
+    },
+    {
+      "id": "thinking-answer-room",
+      "source": "Honor explicit thinking budgets, configure answer space and report the fitted budget on generated responses.",
+      "requires": [],
+      "upstream_requires": [
+        "kvmem-frontend"
+      ],
+      "sha256": "b10ef66a8e5ea1f78f2207b7b0af7e9fc89d6ee6a9e5dc983d2e3af4691340a8"
     }
   ]
 }

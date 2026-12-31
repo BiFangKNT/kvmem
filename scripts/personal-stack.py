@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = "backends/versions.json"
 PERSONAL = "backends/personal"
 BACKEND = "backends/polystrata"
+LAUNCHER = "tools/polystrata/server.py"
 WATCH = (
     "scripts/prepare-backends.py",
-    "tools/polystrata/server.py",
+    LAUNCHER,
     "ui/monitor/launcher.js",
     "kvmem",
 )
@@ -447,6 +448,30 @@ def prepare(run, out, entry, files):
     print(f"source: {out / 'polystrata'}")
 
 
+def integration_changes(root, manifest, base, target=None):
+    # A comparison between two upstream commits must always report launcher drift.
+    refs = [base, target] if target else [base]
+    changed = (
+        git(root, "diff", "--name-only", *refs, "--", *WATCH).decode().splitlines()
+    )
+    if target or "launcher" not in manifest:
+        return changed
+
+    # Only accept the reviewed pair. Never learn new launcher contents on refresh.
+    path = root / LAUNCHER
+    if not path.is_file() or path.is_symlink():
+        raise ValueError(f"expected a regular file at {LAUNCHER}")
+    actual = {
+        "upstream_blob": git(root, "rev-parse", f"{base}:{LAUNCHER}").decode().strip(),
+        "personal_blob": git(root, "hash-object", LAUNCHER).decode().strip(),
+    }
+    if manifest["launcher"] != actual or git(
+        root, "diff", "--summary", base, "--", LAUNCHER
+    ):
+        raise ValueError(f"review integration changes: {LAUNCHER}")
+    return [name for name in changed if name != LAUNCHER]
+
+
 def execute(args, root):
     folder = root / PERSONAL
     manifest_path = folder / "manifest.json"
@@ -502,11 +527,11 @@ def execute(args, root):
                 raise ValueError(
                     "sync the official PolyStrata stack locally before accepting a new pin"
                 )
-            changed = git(root, "diff", "--name-only", ref, "--", *WATCH)
+            changed = integration_changes(root, manifest, ref)
             if changed:
                 raise ValueError(
                     "sync integration files before accepting a new pin:\n"
-                    + changed.decode().strip()
+                    + "\n".join(changed)
                 )
             manifest["upstream"] = ref
             # Verify local patch bytes as well as the manifest before accepting.
@@ -519,19 +544,9 @@ def execute(args, root):
                 issues.append(
                     f"official PolyStrata manifest changed since {pinned[:12]}"
                 )
-            changed = git(
-                root,
-                "diff",
-                "--name-only",
-                pinned,
-                *([ref] if ref else []),
-                "--",
-                *WATCH,
-            )
+            changed = integration_changes(root, manifest, pinned, ref)
             if changed:
-                issues.append(
-                    "review integration changes:\n" + changed.decode().strip()
-                )
+                issues.append("review integration changes:\n" + "\n".join(changed))
 
     with scratch(root / BACKEND) as run:
         upstream_ids = official(run, entry, read)

@@ -444,6 +444,39 @@ class PersonalStackTest(unittest.TestCase):
         )
         self.assertFalse(patch.exists())
 
+    def test_reviewed_launcher_only_accepts_the_pinned_pair(self):
+        launcher = self.root / stack.LAUNCHER
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes(b"official\n")
+        self.pin = commit(self.root, stack.LAUNCHER)
+        self.save()
+        launcher.write_bytes(b"personal\n")
+        self.invoke("check", error=stack.LAUNCHER)
+        manifest = json.loads(self.manifest.read_bytes())
+        manifest["launcher"] = {
+            "upstream_blob": stack.git(self.root, "rev-parse", f"HEAD:{stack.LAUNCHER}")
+            .decode()
+            .strip(),
+            "personal_blob": stack.git(self.root, "hash-object", stack.LAUNCHER)
+            .decode()
+            .strip(),
+        }
+        self.manifest.write_bytes(stack.encode(manifest))
+        self.invoke("refresh", "--upstream", "master")
+        self.invoke("check")
+        before = self.manifest.read_bytes()
+        for data in (b"official\n", b"unreviewed\n"):
+            launcher.write_bytes(data)
+            self.invoke("refresh", error=stack.LAUNCHER)
+            self.assertEqual(self.manifest.read_bytes(), before)
+
+        launcher.write_bytes(b"new official\n")
+        commit(self.root, stack.LAUNCHER)
+        launcher.write_bytes(b"personal\n")
+        self.invoke("check", "--upstream", "master", error=stack.LAUNCHER)
+        self.invoke("refresh", "--upstream", "master", error=stack.LAUNCHER)
+        self.assertEqual(self.manifest.read_bytes(), before)
+
     def test_drift_requires_explicit_review(self):
         (self.root / "kvmem").mkdir()
         (self.root / "kvmem/api.h").write_bytes(b"changed\n")

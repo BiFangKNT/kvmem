@@ -9,6 +9,7 @@
 | 个人补丁 | 上游已有行为 | 本地增加的行为 |
 |---|---|---|
 | `elastic-slot-release` | `lazy-batch-slots` 让空闲副槽在启动时不映射 KV | 移交前先检查容量。请求完成后等待捕获结束、保留历史，再释放副槽 KV 页。移回主序列时也释放已腾空的副槽。 |
+| `thinking-answer-room` | 显式思考预算可能被自动压低，即使已关闭正文预留 | 按剩余上下文和输出上限计算预算，支持固定或关闭预留，并在三个 HTTP 接口返回预算和原因。 |
 
 官方补丁链已包含多槽预算规划（#599，`batch-budget-planning`）和 Qwen4 末尾思考提示前的
 历史检查点（#608，`qwen4-effort-checkpoint`）。用 `--official` 和
@@ -19,6 +20,20 @@ poly.13 的 decode 和 prefill 恢复已由上游
 副槽释放沿用 `STRATA_KVMEM_ELASTIC_SLOTS=1`。它需要单卡 CUDA Qwen4、可增长 KV、
 历史复用和正数 `--batch`。让出执行权但仍持有前缀的槽不会被当作空闲槽释放。
 预算规划按全部槽同时映射计算，服务时按需映射，两个场景的可用窗口可能不同。
+
+### 思考预算与正文预留
+
+默认组合包含 [PR #614](https://github.com/kvmem/kvmem/pull/614)。单独验证时使用
+`prepare --only thinking-answer-room`。启动时使用本分支的 `tools/polystrata/server.py`，
+将 `--source` 指向包含该层的源码目录。仅更新启动器无法改变旧前端的行为。
+
+- 默认保留自动预留。输出上限为 6144 时，无显式预算会在 4608 触发收尾，
+  指定 `--thinking-budget 5000` 则按 5000 执行。预算达到或超过输出上限时仍会自动预留。
+- `--answer-reserve-tokens N` 为收尾和正文固定预留 N 个 token。
+  `--no-answer-room` 或预留 0 会关闭预留，可能在思考阶段耗尽输出空间。
+- 请求可用 `answer_room` 和 `answer_reserve_tokens` 覆盖启动配置。
+  Chat Completions、Responses 和 Messages 在生成结果中返回 `strata_thinking_budget`。
+  其中 `effective_tokens` 表示触发收尾的阈值，实际思考用量可能不同。
 
 ## 准备源码
 
@@ -191,7 +206,13 @@ uv run --no-project python scripts/personal-stack.py check --upstream master --o
 并尝试在目标版本重放。反向可应用提示上游可能已经包含该改动。
 这些检查无法判断所有语义冲突。同步到 personal 后，审查重叠、移除已吸收的层或调整补丁，
 确认后运行 `refresh --upstream master` 接纳新基线。此时本地的官方 PolyStrata 清单及上述
-受监测的集成文件须与目标版本一致。再对照官方、单功能与日常组合做运行验证。
+受监测的集成文件须与目标版本一致，启动器的已审查差异见下文。再对照官方、单功能与日常组合做运行验证。
+
+`manifest.json` 的可选 `launcher` 字段记录 `tools/polystrata/server.py` 的上游和个人 Git
+blob ID。仅当两者同时匹配时才接受已审查的启动器差异。`refresh` 不会自动更新这两个值。
+上游改动启动器后，先审查差异，再用 `git rev-parse master:tools/polystrata/server.py`
+和 `git hash-object tools/polystrata/server.py` 核对新值。上游吸收 #614 后，
+移除重复的个人层和补丁文件，若启动器已与上游一致，同时移除 `launcher` 字段。
 
 ```powershell
 uv run --no-project python scripts/personal-stack.py refresh --upstream master
