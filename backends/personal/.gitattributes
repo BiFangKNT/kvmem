@@ -1,1 +1,2 @@
 *.patch -text -whitespace
+*.sh text eol=lf

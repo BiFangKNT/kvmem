@@ -52,12 +52,39 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 使用独立构建目录。启动时让 `tools/polystrata/server.py` 的 `--source` 指向
 `build/daily/polystrata`，`--worker` 指向该次构建的程序。准备源码不会替换已部署的服务。
 
+## Fedora 对照构建
+
+先按上面的 `prepare` 流程分别生成官方和个人源码。将每组的 `polystrata/`、
+`polystrata.json` 和对应仓库的 `kvmem/`、`backends/versions.json`、
+`backends/personal/manifest.json` 复制到构建机上各自的新目录。核对传输校验和，
+保持两组内部的相对路径相同。脚本不修改源码，遇到已有的 `build/`、`BUILD.sha256`
+或 `target.json` 会退出。
+
+使用 CMake、Ninja 和 ccache。在构建机上从包含两组目录的父目录执行，
+将 `backends/personal/build-cached.sh` 一起复制到这里。使用系统安装的 ccache 时省略第一行。
+
+```bash
+export PATH="$HOME/.cache/kvmem/ccache-4.13.6:$PATH"
+(cd control && bash ../build-cached.sh) &&
+    (cd daily && bash ../build-cached.sh)
+```
+
+默认沿用本机 Linuxbrew GCC 15、`/usr/local/cuda/bin/nvcc`、SM 89 和 4 路并行。
+可用 `CC`、`CXX`、`CUDACXX`、`CUDA_ARCH` 和 `JOBS` 覆盖。两组共享
+`${XDG_CACHE_HOME:-$HOME/.cache}/kvmem/polystrata-ccache`，也可指定同一个绝对路径
+`CCACHE_DIR`。需要测冷构建时指定新的空目录，无需清空已有缓存。
+
+脚本将每组的源码根设为各自的 `CCACHE_BASEDIR`，按编译器内容校验，分别记录
+`build/ccache.stats`。输出的 `real` 是编译和链接耗时，不包含配置、传输和模型加载。
+两组分别生成 `BUILD.sha256`，接下来为每组独立生成并核对 `target.json`。
+
 ## 固定测试后端
 
 在模型加载前核对测试目标，避免把日常部署的旧程序当作新分支的测试结果。
 每次构建使用独立目录。以下示例中，构建机的工作目录包含本次准备的
 `polystrata/`、`polystrata.json`、同一份 KVMem 源码及清单，以及 CMake 的 `build/`。
-编译成功后立即保存构建清单，使用相对路径。Windows 的程序名为 `build/strata-poly.exe`。
+手动编译成功后立即保存构建清单，使用相对路径。使用 `build-cached.sh` 时跳过这一步。
+Windows 的程序名为 `build/strata-poly.exe`。
 
 ```bash
 sha256sum build/strata-poly polystrata.json backends/versions.json backends/personal/manifest.json > BUILD.sha256
