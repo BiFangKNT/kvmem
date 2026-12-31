@@ -75,19 +75,28 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 保持两组内部的相对路径相同。脚本不修改源码，遇到已有的 `build/`、`BUILD.sha256`
 或 `target.json` 会退出。
 
-使用 CMake、Ninja 和 ccache。在构建机上从包含两组目录的父目录执行，
-将 `backends/personal/build-cached.sh` 一起复制到这里。使用系统安装的 ccache 时省略第一行。
+使用 CMake、Ninja 和 Fedora 通过 `dnf install ccache` 安装的 `/usr/bin/ccache`。
+将 `backends/personal/build-cached.sh` 复制到两组目录的父目录，在该目录执行。
+以下环境与本机已有的热缓存和链接器一致，仅在子 Shell 内生效。
 
 ```bash
-export PATH="$HOME/.cache/kvmem/ccache-4.13.6:$PATH"
-(cd control && bash ../build-cached.sh) &&
+(
+    export LANG=zh_CN.UTF-8 PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+    command -v ccache ld
+    (cd control && bash ../build-cached.sh) &&
     (cd daily && bash ../build-cached.sh)
+)
 ```
 
 默认沿用本机 Linuxbrew GCC 15、`/usr/local/cuda/bin/nvcc`、SM 89 和 4 路并行。
 可用 `CC`、`CXX`、`CUDACXX`、`CUDA_ARCH` 和 `JOBS` 覆盖。两组共享
 `${XDG_CACHE_HOME:-$HOME/.cache}/kvmem/polystrata-ccache`，也可指定同一个绝对路径
 `CCACHE_DIR`。需要测冷构建时指定新的空目录，无需清空已有缓存。
+
+跨 SSH 会话复测时保持语言环境和工具路径一致。本机系统版 ccache 4.13.6 在未设置
+`LANG` 时未命中旧缓存，恢复 `zh_CN.UTF-8` 后命中 205/205。即使全部命中，链接仍会
+执行。使用系统 `ld` 时程序哈希不同，恢复 Linuxbrew `ld` 后与原构建逐字节一致，
+编译和链接共 1.52 秒。每次构建仍须独立核对程序哈希。
 
 脚本将每组的源码根设为各自的 `CCACHE_BASEDIR`，按编译器内容校验，分别记录
 `build/ccache.stats`。输出的 `real` 是编译和链接耗时，不包含配置、传输和模型加载。
