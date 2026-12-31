@@ -1,6 +1,6 @@
 {
   "backend": "polystrata",
-  "upstream": "1ed854bb67a2f16bdfe8269015a08f151a6b92b1",
+  "upstream": "f30e13f4c92b8412743686de3309cf8076410b72",
   "patches": [
     {
       "id": "elastic-slot-release",
@@ -11,16 +11,6 @@
         "managed-prefill"
       ],
       "sha256": "d48dd945e3e54c45aa1956abeadfef1c9ccccd90b281e07c265e0d2da562c2ed"
-    },
-    {
-      "id": "qwen4-effort-checkpoint",
-      "source": "Preserve a proven history checkpoint before Qwen4's transient trailing effort turn for user and tool continuations.",
-      "requires": [],
-      "upstream_requires": [
-        "qwen4-kvmem",
-        "managed-prefill"
-      ],
-      "sha256": "3ee167ca6514aef11bd3758978b848dbd0bde349e1b5bf0848d965b681030a18"
     }
   ]
 }

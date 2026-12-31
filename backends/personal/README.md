@@ -9,10 +9,10 @@
 | 个人补丁 | 上游已有行为 | 本地增加的行为 |
 |---|---|---|
 | `elastic-slot-release` | `lazy-batch-slots` 让空闲副槽在启动时不映射 KV | 移交前先检查容量。请求完成后等待捕获结束、保留历史，再释放副槽 KV 页。移回主序列时也释放已腾空的副槽。 |
-| `qwen4-effort-checkpoint` | Qwen4 默认在回复前插入本轮思考强度提示，后续请求会移走这段提示 | 前端验证历史前缀，非 Layerwise 后端在临时提示前保存可选检查点。若边界落在工具结果采集区间内，则退到该区间起点。 |
 
-`batch-budget-planning` 已随上游 #599 合入官方补丁链，`--official` 和个人组合均包含
-多槽预算修复。用 `--only elastic-slot-release` 可以单独验证弹性槽的增量。
+官方补丁链已包含多槽预算规划（#599，`batch-budget-planning`）和 Qwen4 末尾思考提示前的
+历史检查点（#608，`qwen4-effort-checkpoint`）。用 `--official` 和
+`--only elastic-slot-release` 对照验证弹性槽的增量。
 poly.13 的 decode 和 prefill 恢复已由上游
 `kv-full-recovery` 提供。保留上游对 Qwen4 状态格式、主序列归属及非 Layerwise 模式的限制。
 

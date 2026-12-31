@@ -4,9 +4,9 @@
   让 `answer_room=false` 对显式预算也生效。在请求总上限和剩余上下文内尊重
   显式思考预算，并通过 API 报告实际生效的预算及调整原因。覆盖无预算、显式
   预算、短输出和接近上下文上限的请求。
-- [x] 已向 KVMem 提交 [PR #608](https://github.com/kvmem/kvmem/pull/608)，修复 Qwen4 末尾思考提示导致的缓存回退。
+- [x] KVMem 已合入 [PR #608](https://github.com/kvmem/kvmem/pull/608)，修复 Qwen4 末尾思考提示导致的缓存回退。
   基于 `096b47cb` 单独移植 `qwen4-effort-checkpoint` 为 `bae68d1c`。25 对请求实测通过，
-  普通追问和连续工具返回的复用量随历史增长，长工具刷新仍回放 96 行。合入后同步时移除个人补丁。
+  普通追问和连续工具返回的复用量随历史增长，长工具刷新仍回放 96 行。已移除重复的个人补丁。
 - [ ] 为 Q3_K_XL 单独调优。用带末尾提示缓存修复的构建测 4K、100K，优先单会话
   缓存追问，对照预填、首 token 延迟、解码和专家命中率。先比较 KV 预算
   32768 / 40960 / 49152 / 53760 / 65536、专家交换数自动 / 32 / 64 / 128、
@@ -15,9 +15,9 @@
 - [ ] 优化 Fedora 上的对照测试流程。保留原版和修复版各自的构建目录及版本校验，
   让两者共享 C++ / CUDA 编译缓存。对比冷构建、仅改一个源文件后的构建耗时和命中率，
   验证修改源码、编译选项、工具链或 GPU 架构时会正确重新编译受影响的文件。
-- [x] 已向 KVMem 提交 [PR #603](https://github.com/kvmem/kvmem/pull/603)，修复 Linux 主机 KV 小块锁页。
+- [x] KVMem 已合入 [PR #603](https://github.com/kvmem/kvmem/pull/603)，修复 Linux 主机 KV 小块锁页。
   从 `21abd8ee` 移植 `1ed854bb` 为 `f0e2a119`，附 418 KiB 块的锁页、限额和释放实测。
-- [x] 已向 KVMem 提交 [PR #604](https://github.com/kvmem/kvmem/pull/604)，保留分片 GGUF 的符号链接路径。
+- [x] KVMem 已合入 [PR #604](https://github.com/kvmem/kvmem/pull/604)，保留分片 GGUF 的符号链接路径。
   `59ab8a4a` 覆盖启动计划、服务和验证工具，含跨目录链接回归测试。自用脚本的修复见 `91283cf9`。
 - [ ] 等待 PolyStrata 或 KVMem 上游修复 Linux 加载专家锁页镜像时的系统 OOM 风险。
   在修复随版本引入并通过本机隔离验证前，日常启动和 GPU 验证均保持 `STRATA_POLY_MIRROR=0`。
