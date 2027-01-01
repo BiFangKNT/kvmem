@@ -2,6 +2,10 @@
 
 日常在 `personal/polystrata` 开发，`master` 只同步上游。官方构建继续使用 `backends/versions.json` 和 `backends/patches/`。个人工具只读取这两处，用临时 Git 索引和对象库重放补丁，不会切换分支或改写子模块。
 
+## Fedora 主机配置
+
+构建环境、推理参数、部署入口和实测报告索引统一记录在 Fedora 主机的 `~/.config/kvmem/polystrata/README.md`。复测或更新部署前先查阅该文件。它独立于开发仓库，脚本不会自动加载其中的设置。
+
 ## poly.16 的个人功能
 
 | 个人补丁 | 上游已有行为 | 本地增加的行为 |
@@ -58,7 +62,7 @@ uv run --no-project python scripts/personal-stack.py check --prepared build/dail
 
 把 [build-cached.sh](build-cached.sh) 复制到两组目录的父目录。脚本不修改源码，遇到已有的 `build/`、`BUILD.sha256` 或 `target.json` 会退出。
 
-在父目录执行以下示例。先将 `CUDA_ARCH` 设为目标 GPU 的架构编号。示例使用 `PATH` 中的工具覆盖脚本内置路径，也可直接指定编译器的绝对路径。用 `JOBS` 控制并行度，默认值为 4。
+在父目录执行以下示例。先将 `CUDA_ARCH` 设为目标 GPU 的架构编号。示例使用 `PATH` 中的工具覆盖脚本内置路径，也可直接指定编译器的绝对路径。用 `JOBS` 控制 Ninja 并行度，用 `CUDAFLAGS` 向 NVCC 传递额外参数。两组应在相同环境下首次配置。
 
 ```bash
 (
@@ -131,7 +135,7 @@ CUDA_VISIBLE_DEVICES="$GPU" uv run --no-project python backends/personal/verify_
 
 | 用例 | 验证内容 |
 |---|---|
-| `sessions` | 在 53760 预算下重叠运行三路请求并逐一回访，检查复用前缀和副槽映射归零。 |
+| `sessions` | 按 [verify_slots.py](verify_slots.py) 的固定测试预算重叠运行三路请求并逐一回访，检查复用前缀和副槽映射归零。 |
 | `admission`、`direct` | 分别注入移交失败和直接预填失败，检查另一路继续生成及失败槽复用。这两项不制造真实显存耗尽。 |
 | `verify_budget.py` | 用小窗口探测上限，重新加载该值及再加一个块的值，对照首次报价的可用字节数检查边界。 |
 
